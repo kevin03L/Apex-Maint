@@ -21,6 +21,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.core.net.toUri
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
@@ -60,7 +63,7 @@ private val labels = mapOf(
     "degraded" to "Dégradée", "unknown" to "Inconnu", "pending" to "En attente", "conflict" to "À résoudre",
     "take_intervention" to "Prise en charge", "record_time" to "Saisie du temps",
     "complete_intervention" to "Clôture", "patch_intervention" to "Modification",
-    "create_intervention" to "Création",
+    "create_intervention" to "Création", "check_item" to "Coche de gamme", "approval_pending" to "Demande à valider",
 )
 private fun label(value: String?) = labels[value] ?: value.orEmpty()
 
@@ -120,7 +123,8 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun Badges(item: JsonObject) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(ApexLayout.itemGap), verticalArrangement = Arrangement.spacedBy(ApexLayout.gap)) {
-        listOfNotNull(item.text("status"), item.text("priority"), item.text("machine_state")).forEach { value ->
+        listOfNotNull(item.text("status"), "approval_pending".takeIf { item.text("approval") == "pending" },
+            item.text("priority"), item.text("machine_state")).forEach { value ->
             val colors = LocalApexTokens.current.badge(value)
             Surface(color = colors.background, contentColor = colors.text,
                 shape = RoundedCornerShape(ApexLayout.badgeRadius), border = BorderStroke(1.dp, colors.border)) {
@@ -185,7 +189,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
             color = LocalApexTokens.current.muted)
     }
 }
-@Composable private fun Picker(title: String, selected: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
+@Composable internal fun Picker(title: String, selected: String, choices: List<Pair<String, String>>, choose: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         ApexOutlinedButton({ expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = ApexLayout.touch)) {
@@ -235,7 +239,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
             if (s.actor != null && !s.expired && s.session?.must_change_password != true && s.session?.user?.must_change_password != true) IconButton({ vm.sync() }, enabled = !s.busy) {
                 Icon(Icons.Default.Sync, "Synchroniser puis actualiser les données")
             }
-            if (s.session != null) IconButton({ logout = true }) { Icon(Icons.Default.Logout, "Se déconnecter") }
+            if (s.session != null) IconButton({ logout = true }) { Icon(Icons.AutoMirrored.Filled.Logout, "Se déconnecter") }
         })
     }) { inset ->
         Column(Modifier.padding(inset).consumeWindowInsets(inset).fillMaxSize()) {
@@ -353,7 +357,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         Action("Se connecter", !s.busy && user.isNotBlank() && password.isNotEmpty()) {
             vm.login(user, password); password = ""
         }
-        ApexOutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.server + "api/tls/ca.pem"))) }) {
+        ApexOutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, (s.server + "api/tls/ca.pem").toUri())) }) {
             Text("Télécharger l’autorité dans le navigateur")
         }
         Text("Après vérification de son empreinte, installez cette autorité comme certificat CA. Un premier transfert peut nécessiter votre administrateur.")
@@ -448,16 +452,30 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         var description by rememberDraft(vm, "$id:description", item.text("description").orEmpty())
         var report by rememberDraft(vm, "$id:report", item.text("solution_report").orEmpty())
         var time by rememberDraft(vm, "$id:time", item.list("technicians").find { it.text("user_id") == s.actor?.userId }?.text("duration_minutes") ?: "0")
+        var symptom by rememberDraft(vm, "$id:symptom", item.text("symptom").orEmpty())
+        var cause by rememberDraft(vm, "$id:cause", item.text("cause").orEmpty())
+        var remedy by rememberDraft(vm, "$id:remedy", item.text("remedy").orEmpty())
+        var family by rememberDraft(vm, "$id:family", item.text("failure_cause_id").orEmpty())
         var complete by rememberSaveable(id) { mutableStateOf(false) }
         val assigned = item.list("technicians").any { it.text("user_id") == s.actor?.userId }
         val canAct = s.actor?.can("interventions.edit") == true && item.text("status") in setOf("open", "in_progress")
         val editable = canAct && (s.session?.user?.role != "technicien" || assigned)
-        val completionProblem = TerrainRules.completionProblem(item, report, s.children)
+        val refused = s.operations.any { it.dependsOn == id && it.kind == "complete_intervention" && it.state == "conflict" }
+        val approvalProblem = TerrainRules.approvalProblem(item, s.session?.user?.role.orEmpty())
+        val completionProblem = approvalProblem ?: TerrainRules.completionProblem(item, report, s.children)
+        // La fenêtre de clôture reste accessible quand il ne manque que des opérations à cocher.
+        val blockingProblem = approvalProblem
+            ?: TerrainRules.completionProblem(item, report, s.children, checkOperations = false)
+        val checklist = item.list("checklist")
+        val diagnosis = obj("symptom" to symptom.j(), "cause" to cause.j(), "remedy" to remedy.j())
         if (canAct) Section("Actions principales", Icons.Default.Build) {
+            if (refused) Text("Clôture refusée par le serveur : corrigez-la dans Synchronisation.",
+                color = MaterialTheme.colorScheme.error)
             if (item.text("status") == "open") {
-                Action("Prendre en charge", !s.busy) { vm.mutate(id, "take_intervention", obj()) }
+                Action("Prendre en charge", !s.busy && approvalProblem == null) { vm.mutate(id, "take_intervention", obj()) }
+                approvalProblem?.let { Text(it, color = LocalApexTokens.current.muted, style = MaterialTheme.typography.bodyMedium) }
             } else if (editable) {
-                Action("Clôturer l’intervention", !s.busy && completionProblem == null) { complete = true }
+                Action("Clôturer l’intervention", !s.busy && !refused && blockingProblem == null) { complete = true }
                 completionProblem?.let { Text(it, color = LocalApexTokens.current.muted, style = MaterialTheme.typography.bodyMedium) }
             } else {
                 Text("Vous devez être affecté à cette intervention pour la modifier. Contactez votre responsable.")
@@ -475,15 +493,42 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
                     Text(equipmentItem?.let { "${it.text("code")} · ${it.text("name")}" } ?: "Voir l’équipement et ses documents")
                 }
             }
+            equipmentContext(s.equipments.find { it.text("id") == item.text("equipment_id") }, s.productionLines, s.zones)
+                .forEach { Text(it) }
+            item.text("planned_start")?.let { Text("Prévue le ${frenchDate(it)}") }
+            item.text("planned_minutes")?.toIntOrNull()?.let { Text("Durée prévue : ${frenchDuration(it)}") }
             if (editable) Field("Description", description, { description = it }, lines = 3, limit = 4096)
             else Text(item.text("description")?.takeIf { it.isNotBlank() } ?: "Aucune description.")
         }
-        Section("Compte rendu", Icons.Default.Assignment) {
+        Section("Gamme d’opérations", Icons.Default.Checklist) {
+            if (!item.containsKey("checklist")) Text("Gamme non chargée sur cet appareil. Ouvrez la fiche en ligne pour la mémoriser.")
+            else if (checklist.isEmpty()) Text("Aucune gamme pour cette intervention.")
+            Checklist(checklist, editable && !s.busy, { itemId, done ->
+                vm.check(id, itemId, done, checklist.find { it.text("id") == itemId }?.text("note"))
+            }) { itemId, done, note -> vm.check(id, itemId, done, note) }
+        }
+        Section("Compte rendu", Icons.AutoMirrored.Filled.Assignment) {
             if (editable) {
                 Field("Travaux réalisés", report, { report = it }, lines = 3, limit = 16384)
-                Action("Enregistrer la description et le compte rendu", !s.busy && TerrainRules.inputProblem(obj("description" to description.j(), "solution_report" to report.j())) == null) { vm.mutate(id, "patch_intervention",
-                    obj("description" to description.j(), "solution_report" to report.j())) }
-            } else Text(item.text("solution_report")?.takeIf { it.isNotBlank() } ?: "Aucun compte rendu.")
+                DiagnosisFields(s.failureCauses, symptom, { symptom = it }, cause, { cause = it },
+                    remedy, { remedy = it }, family, { family = it })
+                val valid = TerrainRules.inputProblem(JsonObject(diagnosis +
+                    mapOf("description" to description.j(), "solution_report" to report.j()))) == null
+                Action("Enregistrer la description et le compte rendu", !s.busy && valid) {
+                    val body = mutableMapOf<String, JsonElement>("description" to description.j(), "solution_report" to report.j())
+                    // Seuls les champs de diagnostic modifiés partent ; un champ vidé est effacé.
+                    listOf("symptom" to symptom, "cause" to cause, "remedy" to remedy, "failure_cause_id" to family)
+                        .filter { (key, value) -> value != item.text(key).orEmpty() }
+                        .forEach { (key, value) -> body[key] = if (value.isBlank()) JsonNull else value.j() }
+                    vm.mutate(id, "patch_intervention", JsonObject(body))
+                }
+            } else {
+                Text(item.text("solution_report")?.takeIf { it.isNotBlank() } ?: "Aucun compte rendu.")
+                item.text("symptom")?.let { Text("Symptôme : $it") }
+                item.text("cause")?.let { Text("Cause : $it") }
+                item.text("remedy")?.let { Text("Remède : $it") }
+                failureCauseName(item, s.failureCauses)?.let { Text("Famille de cause : $it") }
+            }
         }
         Section("Temps passé", Icons.Default.Schedule) {
             Text("Temps total : ${frenchDuration(item.text("duration_minutes")?.toIntOrNull() ?: 0)}")
@@ -508,10 +553,22 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         if (complete) AlertDialog(onDismissRequest = { complete = false }, title = { Text("Confirmer la clôture") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(ApexLayout.itemGap)) {
                 Text("L’intervention sera clôturée avec ce compte rendu. Cette action sera envoyée au serveur dès que possible.")
-                Text(report)
+                Field("Travaux réalisés", report, { report = it }, lines = 3, limit = 16384)
+                if (checklist.isNotEmpty()) Text("Gamme", style = MaterialTheme.typography.titleSmall)
+                Checklist(checklist, editable && !s.busy, { itemId, done ->
+                    vm.check(id, itemId, done, checklist.find { it.text("id") == itemId }?.text("note"))
+                })
+                DiagnosisFields(s.failureCauses, symptom, { symptom = it }, cause, { cause = it },
+                    remedy, { remedy = it }, family, { family = it })
+                completionProblem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (description != item.text("description").orEmpty()) Text("La description modifiée doit être enregistrée séparément avant la clôture.")
             } }, confirmButton = { ApexTextButton({ complete = false
-                vm.mutate(id, "complete_intervention", obj("solution_report" to report.j())) }, enabled = !s.busy && editable && completionProblem == null) { Text("Clôturer") } },
+                val body = obj("solution_report" to report.j(), "symptom" to symptom.takeIf { it.isNotBlank() }?.j(),
+                    "cause" to cause.takeIf { it.isNotBlank() }?.j(), "remedy" to remedy.takeIf { it.isNotBlank() }?.j(),
+                    "failure_cause_id" to family.takeIf { it.isNotBlank() }?.j())
+                vm.mutate(id, "complete_intervention", JsonObject(body.filterValues { it != JsonNull }))
+            }, enabled = !s.busy && editable && !refused && completionProblem == null &&
+                TerrainRules.inputProblem(diagnosis) == null) { Text("Clôturer") } },
             dismissButton = { ApexTextButton({ complete = false }) { Text("Annuler") } })
     }
 }
@@ -523,7 +580,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
     var minutes by rememberDraft(vm, "creation:minutes", "0")
     Page {
         Text("Déclarer une intervention", style = MaterialTheme.typography.headlineSmall)
-        Section("Déclaration", Icons.Default.Assignment) {
+        Section("Déclaration", Icons.AutoMirrored.Filled.Assignment) {
         Field("Titre obligatoire", title, { title = it }, limit = 128); Field("Description", description, { description = it }, lines = 3, limit = 4096)
         Picker("Type", type, listOf("corrective", "preventive", "hors_equipement", "a_posteriori").map { it to label(it) }) { type = it }
         Picker("Priorité", priority, listOf("low", "medium", "high", "critical").map { it to label(it) }) { priority = it }
@@ -657,8 +714,8 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         uri?.let { vm.upload(interventionId, it, false) }
     }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-        if (success) photoUri?.let { vm.photoCaptured(interventionId, Uri.parse(it)) }
-        else photoUri?.let { context.contentResolver.delete(Uri.parse(it), null, null) }
+        if (success) photoUri?.let { vm.photoCaptured(interventionId, it.toUri()) }
+        else photoUri?.let { context.contentResolver.delete(it.toUri(), null, null) }
         photoUri = null
     }
     fun takePhoto() {
@@ -674,8 +731,8 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         if (allowed) takePhoto() else vm.message("Accès à l’appareil photo refusé")
     }
     val available = s.online && !s.busy && !interventionId.startsWith("temp_")
-    Action("Ajouter un document (1 Mio maximum)", available) { pick.launch(arrayOf("*/*")) }
-    Action("Prendre une photo (1 Mio maximum)", available) {
+    Action("Ajouter un document", available) { pick.launch(arrayOf("*/*")) }
+    Action("Prendre une photo", available) {
         if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED)
             takePhoto() else cameraPermission.launch(android.Manifest.permission.CAMERA)
     }
@@ -692,6 +749,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         }
         Text(item.text("code").orEmpty()); Text(item.text("name").orEmpty(), style = MaterialTheme.typography.headlineSmall)
         Badges(item)
+        equipmentContext(item, s.productionLines, s.zones).forEach { Text(it) }
         item.text("description")?.takeIf { it.isNotBlank() }?.let { Text(it) }
         if (s.actor?.can("interventions.create") == true) Action("Déclarer une intervention") { vm.equipmentForForm(id); create() }
         Section("Documents de l’équipement", Icons.Default.Description) { DocumentSection(vm, s, null) }
@@ -706,6 +764,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
 @Composable private fun SyncScreen(vm: MaintViewModel, s: UiState) {
     var review by remember { mutableStateOf<Pair<Operation, JsonObject?>?>(null) }
     var abandon by remember { mutableStateOf<Operation?>(null) }
+    var fixing by rememberSaveable { mutableStateOf<String?>(null) }
     Page {
         Text("Synchronisation", style = MaterialTheme.typography.headlineSmall)
         Text("Dernier instantané : ${if (s.lastSync == null) "Aucun" else frenchDate(s.lastSync)}")
@@ -715,8 +774,13 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
             OutlinedCard(Modifier.fillMaxWidth(), colors = CardDefaults.outlinedCardColors(containerColor = LocalApexTokens.current.glass), border = BorderStroke(1.dp, LocalApexTokens.current.line)) { Column(Modifier.padding(ApexLayout.padding), verticalArrangement = Arrangement.spacedBy(ApexLayout.gap)) {
                 Text("${label(op.kind)} · ${label(op.state)}", style = MaterialTheme.typography.titleMedium)
                 Text(frenchDate(op.occurredAt)); Text(s.interventions.find { it.text("id") == op.dependsOn }?.text("title") ?: "Nouvelle intervention")
-                op.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                OperationSummary(op, s.interventions.find { it.text("id") == op.dependsOn })
+                op.conflictDetails()?.let { details ->
+                    Text(details.message, color = MaterialTheme.colorScheme.error)
+                    details.missing.forEach { Text("Manquant : ${it.label}", color = MaterialTheme.colorScheme.error) }
+                }
                 if (op.state == "conflict") {
+                    if (op.kind == "complete_intervention") Action("Corriger la clôture", !s.busy) { fixing = op.id }
                     Action("Recharger et comparer", s.online && !s.busy) { vm.review(op) { fresh -> review = op to fresh } }
                     ApexOutlinedButton({ abandon = op }) { Text("Abandonner") }
                 }
@@ -730,12 +794,13 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
             s.sites.forEach { site -> Action(site.text("name").orEmpty(), !s.busy && s.operations.isEmpty()) { vm.selectSite(requireNotNull(site.text("id"))) } }
         }
     }
+    s.operations.find { it.id == fixing && it.state == "conflict" }?.let { op ->
+        FixCompletionDialog(vm, s, op, s.interventions.find { it.text("id") == op.dependsOn }) { fixing = null }
+    }
     review?.let { (op, fresh) -> AlertDialog(onDismissRequest = { review = null }, title = { Text("Comparer les versions") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            val local = wire.parseToJsonElement(op.body).jsonObject
             Text("Modification locale :")
-            Text(listOfNotNull(local.text("title"), local.text("description"), local.text("solution_report"),
-                local.text("duration_minutes")?.let { "Temps total : $it min" }).joinToString("\n").ifBlank { label(op.kind) })
+            OperationSummary(op, s.interventions.find { it.text("id") == op.dependsOn })
             Text("État actuel du serveur :"); Text(fresh?.let { "${label(it.text("status"))}\n${it.text("description").orEmpty()}\n${it.text("solution_report").orEmpty()}\nVersion : ${it.text("updated_at")}" }
                 ?: "Création locale sans version distante")
             Text("Réessayer applique votre opération à la version rechargée. Un nouveau refus reste à résoudre.")
@@ -745,4 +810,21 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         text = { Text("L’opération sera abandonnée. Pour une création, ses actions dépendantes seront également abandonnées.") },
         confirmButton = { ApexTextButton({ abandon = null; vm.resolve(op.id, false) }) { Text("Abandonner") } },
         dismissButton = { ApexTextButton({ abandon = null }) { Text("Annuler") } }) }
+}
+
+/** Saisie en attente ou refusée, lisible avant toute décision. */
+@Composable private fun OperationSummary(op: Operation, item: JsonObject?) {
+    val body = remember(op.id, op.body) { wire.parseToJsonElement(op.body).jsonObject }
+    if (op.kind == "check_item") {
+        val itemId = op.url.substringAfterLast('/')
+        val name = item?.list("checklist")?.find { it.text("id") == itemId }?.text("label") ?: "Opération de gamme"
+        Text("${if (body.text("done") == "true") "Cocher" else "Décocher"} : $name")
+    }
+    listOf("title" to "Titre", "description" to "Description", "solution_report" to "Compte rendu",
+        "symptom" to "Symptôme", "cause" to "Cause", "remedy" to "Remède", "note" to "Note",
+        "duration_minutes" to "Temps total (min)").forEach { (key, name) ->
+        body.text(key)?.takeIf { it.isNotBlank() }?.let { Text("$name : $it") }
+    }
+    val checked = body.list("checklist").count { it.text("done") == "true" }
+    if (checked > 0) Text("Opérations cochées : $checked")
 }

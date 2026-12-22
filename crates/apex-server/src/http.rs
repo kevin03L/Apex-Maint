@@ -18,9 +18,11 @@ pub(crate) mod errors;
 mod auth;
 mod documents;
 mod exploitation;
+mod imports;
 mod integration;
 mod interventions;
 mod maintenance;
+mod metier;
 mod pilotage;
 mod referentiel;
 mod stock;
@@ -112,6 +114,8 @@ pub fn router(state: AppState, web_dir: &FsPath) -> Router {
         .merge(interventions::routes())
         .merge(stock::routes())
         .merge(maintenance::routes())
+        .merge(metier::routes())
+        .merge(imports::routes())
         .merge(documents::routes())
         .merge(exploitation::routes())
         .merge(terrain::routes())
@@ -176,13 +180,7 @@ async fn security_headers_middleware(
                 .and_then(|v| v.to_str().ok())
                 == Some("https")
                 || https;
-            if let Some(ip) = req
-                .headers()
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-                .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
-            {
+            if let Some(ip) = forwarded_client(req.headers(), &state.trusted_proxies) {
                 req.extensions_mut()
                     .insert(ConnectInfo(SocketAddr::new(ip, peer.port())));
             }
@@ -230,6 +228,14 @@ async fn security_headers_middleware(
     );
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    h.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(self), microphone=(), geolocation=(), payment=()"),
+    );
+    h.insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
 
     if is_api {
         if !h.contains_key(header::CACHE_CONTROL) {
@@ -241,10 +247,61 @@ async fn security_headers_middleware(
         }
         h.insert(
             "content-security-policy",
-            HeaderValue::from_static("default-src 'self'; worker-src 'self'; manifest-src 'self'"),
+            HeaderValue::from_static("default-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"),
         );
     }
     res
+}
+
+/// Adresse du client vue par les proxys de confiance. Chaque proxy ajoute son pair à la fin de
+/// `X-Forwarded-For` : on lit donc la liste de droite à gauche, et la première adresse qui
+/// n'est pas un proxy de confiance est retenue. Le début de la liste est fourni par le client
+/// lui-même et ne doit pas servir à l'audit ni aux limites de débit.
+fn forwarded_client(headers: &HeaderMap, trusted: &[std::net::IpAddr]) -> Option<std::net::IpAddr> {
+    let mut client = None;
+    let values: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    for item in values.iter().rev().flat_map(|v| v.rsplit(',')) {
+        let Ok(ip) = item.trim().parse::<std::net::IpAddr>() else {
+            break;
+        };
+        client = Some(ip);
+        if !trusted
+            .iter()
+            .any(|t| t.to_canonical() == ip.to_canonical())
+        {
+            break;
+        }
+    }
+    client
+}
+
+#[cfg(test)]
+mod forwarded_tests {
+    use super::*;
+
+    #[test]
+    fn une_adresse_ajoutee_par_le_client_est_ignoree() {
+        let proxy: std::net::IpAddr = "10.0.0.1".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        assert_eq!(forwarded_client(&headers, &[proxy]), None);
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.5, 10.0.0.1"),
+        );
+        assert_eq!(
+            forwarded_client(&headers, &[proxy]),
+            Some("203.0.113.5".parse().unwrap())
+        );
+        headers.append("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        assert_eq!(
+            forwarded_client(&headers, &[proxy]),
+            Some("198.51.100.7".parse().unwrap())
+        );
+    }
 }
 
 #[derive(Clone, Copy)]

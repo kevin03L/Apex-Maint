@@ -1,0 +1,22 @@
+{
+  "sites": [
+    { "code site": "LYO", "nom du site": "Usine de Lyon" },
+    { "code site": "BRX", "nom du site": "Établissement d'Évry" }
+  ],
+  "zones": [
+    { "code": "AT1", "nom": "Atelier 1", "site": "LYO" },
+    { "code": "AT1", "nom": "Atelier 1", "site": "brx" }
+  ],
+  "equipements": [
+    { "code equipement": "P-01", "nom": "Pompe de Lyon", "site": "Usine de Lyon" },
+    { "code equipement": "P-01", "nom": "Pompe d'Évry", "site": "ÉTABLISSEMENT D'ÉVRY" },
+    { "code equipement": "P-02", "nom": "Pompe sans site", "site": "" },
+    { "code equipement": "P-03", "nom": "Site inconnu", "site": "Toulouse" }
+  ],
+  "pieces": [
+    { "reference": "R-1", "designation": "Roulement", "quantite": "4", "emplacement": "MAG", "site": "LYO" }
+  ],
+  "interventions": [
+    { "numero": "OT-1", "objet": "Fuite", "equipement": "P-01", "date creation": "2026-03-04 12:00", "site": "BRX" }
+  ]
+}

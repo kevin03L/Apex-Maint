@@ -67,7 +67,7 @@ class ApiTest {
     @Test fun `toutes les erreurs HTTP gardent le message serveur`() = runBlocking {
         MockWebServer().use { server ->
             server.start(); val api = apiAt(server.url("/").toString(), OkHttpClient())
-            for (status in listOf(400, 401, 403, 409, 412, 422, 503)) {
+            for (status in listOf(400, 401, 403, 404, 409, 412, 422, 503)) {
                 server.enqueue(MockResponse().setResponseCode(status).setBody("""{"error":true,"message":"Refus précis"}"""))
                 try { api.get("api/auth/me").checked(); fail() }
                 catch (e: ApiFailure) {

@@ -11,3 +11,6 @@
 *.png binary
 *.ico binary
 *.db binary
+
+# Exports de test : encodage et fins de ligne font partie de ce qui est vérifié
+crates/apex-core/src/import/fixtures/* binary

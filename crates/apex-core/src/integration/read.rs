@@ -1,6 +1,7 @@
 //! Lectures destinées aux listes, fiches et au widget du pilotage.
 use super::*;
 use crate::referentiel::Page;
+use sqlx::AssertSqlSafe;
 
 #[derive(Serialize, FromRow)]
 pub struct ExternalStatus {
@@ -171,13 +172,13 @@ pub async fn set_external_ref(
         ));
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let before:Option<(String,Option<String>)>=sqlx::query_as(&format!("SELECT site_id,external_ref FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR site_id=?)"))
+    let before:Option<(String,Option<String>)>=sqlx::query_as(AssertSqlSafe(format!("SELECT site_id,external_ref FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR site_id=?)")))
         .bind(id).bind(actor.is_admin()).bind(&actor.site_id).fetch_optional(&mut *tx).await?;
     let (site, before) =
         before.ok_or_else(|| MaintError::NotFound("Équipement ou compteur".into()))?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE {table} SET external_ref=?,updated_at=? WHERE id=? AND site_id=?"
-    ))
+    )))
     .bind(&value)
     .bind(store::now())
     .bind(id)

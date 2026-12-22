@@ -454,6 +454,14 @@ fn compteur_dun_autre_equipement_refuse_400() {
     assert_eq!(r_cross.status, 400, "{}", r_cross.text());
 }
 
+/// Premier jour du n-ième mois à venir : les échéances des tests restent dans le futur.
+fn premier_du_mois(n: u32) -> String {
+    use chrono::Datelike;
+    let today = chrono::Local::now().date_naive();
+    let first = today.with_day(1).expect("premier du mois");
+    (first + chrono::Months::new(n)).to_string()
+}
+
 #[test]
 fn generation_manuelle_cloture_et_concurrence() {
     let srv = demo("maint-gen-lifecycle");
@@ -472,7 +480,7 @@ fn generation_manuelle_cloture_et_concurrence() {
             "title": "Inspection Mensuelle",
             "equipment_id": eq_id,
             "frequency": "monthly",
-            "anchor_date": "2026-10-01",
+            "anchor_date": premier_du_mois(1),
             "default_technician_id": tech_id,
             "instructions": "Vérifier la pression"
         })),
@@ -503,7 +511,10 @@ fn generation_manuelle_cloture_et_concurrence() {
         )
         .json();
     assert_eq!(fiche["maintenance_plan"]["id"], plan_id.as_str());
-    assert_eq!(fiche["maintenance_occurrence"]["due_date"], "2026-10-01");
+    assert_eq!(
+        fiche["maintenance_occurrence"]["due_date"],
+        premier_du_mois(1)
+    );
 
     // 2. Deuxième génération concurrente / immédiate -> 409
     let r_gen2 = srv.session_call(
@@ -558,14 +569,14 @@ fn generation_manuelle_cloture_et_concurrence() {
     assert_eq!(occ_list[0]["status"], "done");
     assert!(occ_list[0]["closed_at"].is_string());
 
-    // 5. Vérification que next_due_date vaut la date ancrée suivante (1er novembre 2026)
+    // 5. Vérification que next_due_date vaut la date ancrée suivante (1er du mois suivant)
     let r_plan_after = srv.session_call(
         "GET",
         &format!("/api/maintenance/plans/{plan_id}"),
         Some(&resp_cookie),
         None,
     );
-    assert_eq!(r_plan_after.json()["next_due_date"], "2026-11-01");
+    assert_eq!(r_plan_after.json()["next_due_date"], premier_du_mois(2));
 }
 
 #[test]
@@ -584,7 +595,7 @@ fn annulation_intervention_et_skip_sans_intervention() {
             "title": "Plan Annulation",
             "equipment_id": eq_id,
             "frequency": "daily",
-            "anchor_date": "2026-11-10"
+            "anchor_date": premier_du_mois(1)
         })),
     );
     assert_eq!(r_p1.status, 201);
@@ -632,7 +643,7 @@ fn annulation_intervention_et_skip_sans_intervention() {
             "title": "Plan Report Direct",
             "equipment_id": eq_id,
             "frequency": "monthly",
-            "anchor_date": "2026-10-01"
+            "anchor_date": premier_du_mois(1)
         })),
     );
     assert_eq!(r_p2.status, 201);
@@ -645,7 +656,7 @@ fn annulation_intervention_et_skip_sans_intervention() {
         Some(&json!({"reason": "Pièces en rupture"})),
     );
     assert_eq!(r_skip.status, 200, "{}", r_skip.text());
-    assert_eq!(r_skip.json()["next_due_date"], "2026-11-01");
+    assert_eq!(r_skip.json()["next_due_date"], premier_du_mois(2));
 
     // Tenter de skip alors qu'une occurrence est ouverte -> 409
     let _ = srv.session_call(

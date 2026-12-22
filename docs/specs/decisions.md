@@ -106,6 +106,12 @@ d'écart, et chaque spécification de phase doit les reprendre.
   `external_ref`.
 - **Pas de sens Maint → Supervision** pour l'instant.
 
+## Importation et connecteur IA (2026-12-22)
+
+Demande du responsable du produit : importation depuis une GMAO concurrente avec auto-analyse, et
+connecteur IA facultatif. La décision de phase 8 « pas d'import de l'ancienne GMAO » ne vaut plus
+que pour la sous-commande `import-legacy`. Détails : `docs/IMPORT-ET-IA.md`.
+
 ## Restent ouverts
 
 - Code partagé avec Supervision (`apex-common`) : à revoir après la phase 8.

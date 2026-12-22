@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
@@ -15,8 +16,8 @@ android {
         applicationId = "fr.apex.maint"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.9.0"
     }
     // Signature release : fichier hors dépôt (chemin par défaut ou APEX_MAINT_KEYSTORE_PROPERTIES).
     // Sans ce fichier, la variante release est produite non signée.
@@ -42,8 +43,19 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    // Avis de version uniquement informatifs : les versions sont figées et montées volontairement.
+    lint { disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion") }
+    // Robolectric ne charge pas SQLite depuis un dépôt Maven dont le chemin contient une espace
+    // (profil Windows « Prénom Nom ») : ses artefacts vont alors dans un dossier sans espace.
+    testOptions.unitTests.all { test ->
+        if (' ' in System.getProperty("user.home")) {
+            listOf(gradle.gradleUserHomeDir, rootDir.resolve(".gradle"))
+                .firstOrNull { ' ' !in it.path }
+                ?.let { test.systemProperty("maven.repo.local", it.resolve("robolectric-m2").path) }
+        }
+    }
 }
+kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
     implementation(platform(libs.compose.bom))
@@ -55,6 +67,7 @@ dependencies {
     implementation(libs.compose.adaptive)
     implementation(libs.activity)
     implementation(libs.core)
+    implementation(libs.exifinterface)
     implementation(libs.navigation)
     implementation(libs.lifecycle.compose)
     implementation(libs.lifecycle.viewmodel)
@@ -75,4 +88,6 @@ dependencies {
     implementation(libs.datastore)
     testImplementation(libs.junit)
     testImplementation(libs.mockwebserver)
+    // Vraie base SQLite et Room sur la JVM (test de mise à niveau).
+    testImplementation(libs.robolectric)
 }

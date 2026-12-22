@@ -1,0 +1,4 @@
+part number,part name,unit price,quantity in stock,location
+P-1,Pump,"1,250.50",3,B1
+P-2,Seal,"1,250",,
+P-3,Gearbox,"$1,250,000.00",,

@@ -303,7 +303,7 @@ impl Operations {
                         let entry = zip.by_index_raw(index).map_err(|e| e.to_string())?;
                         text.push_str(&format!(
                             "{} — {}\n",
-                            entry.name(),
+                            entry.name().map_err(|e| e.to_string())?,
                             crate::diag::human_size(entry.size())
                         ));
                     }

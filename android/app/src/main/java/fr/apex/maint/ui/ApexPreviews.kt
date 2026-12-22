@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -58,7 +59,7 @@ private val demoIntervention = obj("id" to "exemple".j(), "code" to "INT-2026-00
         Page {
             Text("Intervention", style = MaterialTheme.typography.headlineSmall)
             EntityCard(demoIntervention, demoIntervention.text("title").orEmpty(), "") {}
-            Section("Déclaration", Icons.Default.Assignment) {
+            Section("Déclaration", Icons.AutoMirrored.Filled.Assignment) {
                 Field("Titre obligatoire", demoIntervention.text("title").orEmpty(), {}, limit = 128)
                 Field("Description", "Vérifier le convoyeur avant la remise en service.", {}, lines = 3)
             }

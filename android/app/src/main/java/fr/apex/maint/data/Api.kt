@@ -42,7 +42,10 @@ fun <T> Response<T>.checked(): T? {
         422 -> "Opération refusée par le serveur"
         429 -> "Trop de demandes : réessayez dans un instant"
         else -> "Erreur HTTP ${code()}"
-    }, error?.text("code"))
+    }, error?.text("code"), error?.list("missing").orEmpty().mapNotNull { item ->
+        val id = item.text("id") ?: return@mapNotNull null
+        Missing(item.text("kind").orEmpty(), id, item.text("label") ?: id)
+    })
 }
 fun JsonElement?.objectOrEmpty() = this as? JsonObject ?: JsonObject(emptyMap())
 fun JsonElement?.objects(): List<JsonObject> = when (this) {

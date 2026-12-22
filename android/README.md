@@ -14,6 +14,14 @@ La barre de navigation compacte et le rail dès **600 dp** ont des libellés pou
 
 **Validation du 22 octobre :** `gradlew.bat assembleDebug testDebugUnitTest lintDebug`, avec le JBR demandé, échoue avant toute tâche sur l’accès refusé à `gradle-8.13-bin.zip.lck`. Aucun APK, test JVM ou lint validé pour cette refonte ; arrêt sans contournement ni recette émulateur. Contrôles préalables réussis : `git diff --check` et huit XML bien formés. Relancer la commande et la recette téléphone/tablette hors du bac à sable.
 
+## Parité terrain — 22 décembre 2026 (migrations 0017 à 0019)
+
+- **Gammes** : opérations à cocher sur la fiche et dans la clôture. Chaque coche est une opération `check_item` de la file (`PUT /api/interventions/{id}/checklist/{item}`, sans précondition de version) et la clôture emporte les opérations cochées. La clôture locale exige les opérations obligatoires. La dernière gamme reçue est conservée dans la collection chiffrée `checklists`, car les listes et les réponses d'écriture ne la renvoient pas. Une intervention jamais reçue par l'instantané ni ouverte en ligne l'indique sur sa fiche.
+- **Métier** : criticité, atelier et zone de l'équipement ; symptôme, cause, remède et famille de cause sur la fiche et à la clôture ; badge « Demande à valider » (un technicien ne peut ni la prendre ni la clôturer).
+- **Refus** : une clôture refusée reste dans Synchronisation avec le message et les éléments manquants ; l'intervention redevient ouverte à l'écran. **Corriger la clôture** rouvre la saisie préremplie et la remplace, en une transaction, par une nouvelle clé (précédée du temps passé s'il est fourni), y compris hors ligne. Tout refus 4xx, sauf 401, 408, 425 et 429, passe en conflit, dont 410, 413 et 415.
+- **Stockage** : schéma Room inchangé (version 1). Le détail d'un refus est rangé en JSON dans la colonne chiffrée `error`. La première synchronisation après mise à jour demande un instantané complet ; la file est conservée.
+- **Mise à niveau** : `UpgradeTest.kt` (Robolectric, API 35) remplit une base SQLite au schéma et au format de la version précédente, chiffrée ou non, puis l'ouvre avec Room et le dépôt actuels contre un serveur simulé. La clé Keystore y est remplacée par une clé de test ; `SecureStore`, `AppContainer` et WorkManager ne sont pas couverts. Au premier lancement après mise à jour, une clôture refusée par l'ancienne version et encore affichée comme faite redevient ouverte, sans attendre le réseau. Le premier lancement télécharge l'image Android de Robolectric depuis Maven Central ; si le profil utilisateur contient une espace, elle est rangée dans un dossier sans espace (voir `app/build.gradle.kts`).
+
 ## Ouvrir et construire
 
 Prérequis : Android Studio récent compatible avec AGP 8.13, JDK **17 au minimum** (le JBR d’Android Studio convient), SDK Android **36**, Build Tools **36.0.0**, Platform Tools. Android 8.0 / API 26 minimum sur téléphone ou tablette. Le premier téléchargement des dépendances nécessite un accès à Google Maven et Maven Central.
@@ -103,7 +111,7 @@ Les clés UUID sont conservées lors des reprises réseau. La date locale d’af
 
 Une création reçoit `temp_UUID`. Son acquittement réécrit, dans une transaction, le cache et les références URL / `dependsOn` / `body.intervention_id` de toutes ses dépendances, puis initialise leurs préconditions. Une interruption après l’acquittement reprend avec les versions persistées.
 
-Les refus **400, 403, 409, 412 et 422** deviennent « À résoudre » ; seules les opérations sur la même intervention sont bloquées, y compris aux prochaines synchronisations. Une 401 arrête la file sans la supprimer ; un incident réseau ou serveur conserve les opérations pour reprise avec temporisation exponentielle. Une résolution recharge l’état distant, vérifie qu’il correspond encore à la version comparée, conserve l’ordre et attribue une **nouvelle clé**, car le serveur mémorise aussi les refus 4xx. Seule l’opération explicitement choisie reçoit cette version rechargée ; les autres préconditions restent intactes et peuvent nécessiter leur propre résolution. L’abandon d’une création abandonne aussi ses dépendances temporaires. L’abandon d’une modification reconstruit l’affichage à partir de la dernière base serveur et des autres opérations, sans conserver le champ abandonné.
+Les refus **400, 403, 404, 409, 412 et 422** deviennent « À résoudre » ; seules les opérations sur la même intervention sont bloquées, y compris aux prochaines synchronisations. Une 401 arrête la file sans la supprimer ; un incident réseau ou serveur conserve les opérations pour reprise avec temporisation exponentielle. Une résolution recharge l’état distant, vérifie qu’il correspond encore à la version comparée, conserve l’ordre et attribue une **nouvelle clé**, car le serveur mémorise aussi les refus 4xx. Seule l’opération explicitement choisie reçoit cette version rechargée ; les autres préconditions restent intactes et peuvent nécessiter leur propre résolution. L’abandon d’une création abandonne aussi ses dépendances temporaires. L’abandon d’une modification reconstruit l’affichage à partir de la dernière base serveur et des autres opérations, sans conserver le champ abandonné.
 
 WorkManager déclenche les envois sur réseau disponible, à l’ouverture, après une action et sur demande. Une tâche périodique de 15 minutes complète ce mécanisme ; Android peut différer son exécution. Une exclusion mutuelle commune sérialise session, dépôt et Worker pour empêcher un envoi concurrent ou un changement d’identité pendant un envoi.
 
@@ -127,7 +135,7 @@ Le delta utilise **`GET /api/offline/snapshot?since=...`**, après synchronisati
 | Terrain | `GET/POST /api/interventions`, `GET/PATCH /api/interventions/{id}`, `POST .../{id}/take`, `PUT .../{id}/technicians/{user_id}/time`, `POST .../{id}/complete`, `GET .../{id}/sub-interventions` |
 | Équipements / QR | `GET /api/equipments/{id}`, `GET /api/equipments/by-code/{code}` |
 | Pièces | `GET /api/parts`, `GET /api/parts/{id}`, `GET/POST /api/interventions/{id}/parts` |
-| Documents | `GET /api/documents?entity_type=&entity_id=`, `POST /api/documents` multipart, `GET /api/documents/{id}/download?download=1` |
+| Documents | `GET /api/documents/limits`, `GET /api/documents?entity_type=&entity_id=`, `POST /api/documents` multipart, `GET /api/documents/{id}/download?download=1` |
 | Autorité | `GET /api/tls/ca.pem` dans le navigateur |
 
 Pagination par curseur de toutes les pages du catalogue et des interventions du site (`limit=100`). Les quantités par emplacement viennent de `PartDetail.locations`, sans appel supplémentaire à `/api/stock`.
@@ -137,7 +145,7 @@ Absences et limites constatées en lisant les routes Rust et les contrats :
 - Pas de `/api/terrain` : le delta existant est `/api/offline/snapshot`.
 - Pas de route de changement du site courant d’une session utilisateur ni de liste d’affectations multi-sites d’un compte. Le choix administrateur est un filtre de travail client, pas une mutation de session. Pour les autres comptes, cette fonction attend un contrat serveur.
 - Pas de route générant un QR d’intervention ni de format QR d’intervention défini par le web. Le client lit les liens de la même instance en complément du format équipement existant.
-- `/api/settings/documents` exige `settings.view` et ne publie pas le plafond effectif `min(documents.max_size_mb, files.max_size_mb)`. Sans ajouter de route, le client utilise une limite conservatrice de **1 Mio**, minimum autorisé par les deux réglages. Le serveur valide les types et leur signature ; ses erreurs 413/415 sont affichées. Les photos sont réduites avant envoi (échantillonnage jusqu’à 1600 px environ, JPEG qualité 80), et restent refusées si elles dépassent 1 Mio. Une route publique aux comptes `documents.create` donnant les limites effectives améliorerait ce parcours.
+- La taille maximale d’envoi est lue avant chaque dépôt sur `GET /api/documents/limits` (droit `documents.create`). Le serveur valide les types et leur signature ; ses erreurs 413/415 sont affichées. Les photos sont réduites avant envoi (échantillonnage jusqu’à 1600 px environ, JPEG qualité 80).
 
 ## Organisation et versions
 

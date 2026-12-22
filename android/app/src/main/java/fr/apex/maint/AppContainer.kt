@@ -116,7 +116,7 @@ class AppContainer(val context: Context) {
     private fun restoreActor() {
         val s = session ?: return
         val site = if (s.user.role == "admin") secure.get("site") ?: s.user.site_id else s.user.site_id
-        actor = site?.let { Actor(s.user.id, it, s.permissions, s.user.role == "admin") }
+        actor = site?.let { Actor(s.user.id, it, s.permissions, s.user.role == "admin", s.user.role) }
     }
     suspend fun selectSite(id: String) = gate.withLock {
         val s = requireNotNull(session)

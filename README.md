@@ -5,7 +5,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-818cf8" alt="Licence GPL-3.0 ou ultérieure"></a>
     <img src="https://img.shields.io/badge/Rust-1.95%2B-38bdf8" alt="Rust 1.95 ou plus récent">
     <img src="https://img.shields.io/badge/Android-8.0%2B%20%2F%20API%2026-38bdf8" alt="Android 8.0 ou plus récent, API 26">
-    <img src="https://img.shields.io/badge/version-0.8.0--alpha.1-818cf8" alt="Version serveur 0.8.0-alpha.1">
+    <img src="https://img.shields.io/badge/version-0.9.0-818cf8" alt="Version serveur 0.9.0">
     <img src="https://img.shields.io/badge/plateformes-Windows%20%7C%20Linux-38bdf8" alt="Serveur Windows et Linux">
   </p>
 </div>
@@ -38,7 +38,7 @@ Apex Maint est une **GMAO multi-sites** (gestion de la maintenance assistée par
 
 Deuxième produit de la gamme **Apex**, elle reprend l’architecture et les conventions d’[Apex Supervision](https://github.com/kevin03L/Apex-Supervision). Les deux produits restent indépendants et peuvent échanger par API.
 
-Le serveur est en version **`0.8.0-alpha.1`** : les phases 1 à 10 sont implémentées et des corrections d’audit se poursuivent. Les contrats HTTP et leurs limites sont documentés ci-dessous ; les évolutions sont recensées dans le [changelog](CHANGELOG.md).
+Le serveur est en version **`0.9.0`** : les phases 1 à 10 sont implémentées et des corrections d’audit se poursuivent. Les contrats HTTP et leurs limites sont documentés ci-dessous ; les évolutions sont recensées dans le [changelog](CHANGELOG.md).
 
 ## Fonctionnalités
 
@@ -49,7 +49,8 @@ Le serveur est en version **`0.8.0-alpha.1`** : les phases 1 à 10 sont impléme
 | **Magasin** | Catalogue, quantités par emplacement, entrées, sorties, transferts, ajustements, réservations et consommations liées aux interventions. Mouvements transactionnels, alertes de stock bas et valorisation. |
 | **Pilotage** | Tableau de bord personnalisable, indicateurs MTBF/MTTR, arrêts, respect du préventif, coûts et temps de travail. Rapports, exports CSV/Excel/PDF selon le module, fiche d’intervention PDF et notifications SMTP configurables. |
 | **Terrain et hors ligne** | Interface web tactile et PWA installable, scan de QR code, cache local, file persistante des opérations d’intervention et gestion des conflits à la reconnexion. Client Android pour téléphone et tablette. |
-| **Exploitation** | Mode portable, service Windows ou unité systemd, utilitaire graphique `apex-maint-admin`, installateur Windows et paquets DEB amd64/arm64. Sauvegardes à chaud, restauration moteur arrêté, rétention, purge et vérification des fichiers. TLS direct ou proxy HTTPS. |
+| **Exploitation** | Mode portable, service Windows ou unité systemd, utilitaire graphique `apex-maint-admin`, installateur Windows et paquets DEB amd64/arm64. Sauvegardes à chaud (`secret.key` sur demande), restauration moteur arrêté, rétention, purge et vérification des fichiers. TLS direct ou proxy HTTPS. |
+| **Importation et IA** | Reprise d’une autre GMAO (CSV, Excel, JSON) avec auto-analyse, simulation, rejets et annulation ; connecteur IA facultatif. Voir [la documentation](docs/IMPORT-ET-IA.md). |
 | **Sécurité** | Rôles Administrateur, Responsable, Production et Technicien ; matrice de permissions, isolation par site, suppression logique des données métier, sessions révocables et journal d’audit. |
 
 La **liaison facultative avec Apex Supervision** reçoit les compteurs et les états d’équipement via des clés de service limitées à un site. Les compteurs alimentent le préventif ; les états sont affichés à titre informatif, sans création automatique d’intervention corrective. Voir le [contrat d’intégration](docs/integration-supervision.md).
@@ -133,14 +134,15 @@ Les procédures sont dans le [guide d’installation](docs/INSTALLATION.md). Les
 - **Windows** : [script de construction Inno Setup 6](packaging/windows/build-installer.ps1), service `ApexMaint` et utilitaire d’administration. La signature Windows reste désactivée dans la procédure documentée.
 - **Debian / Ubuntu** : [construction des DEB natifs amd64 et arm64](packaging/linux/build-deb.sh), unité systemd et lanceur de l’utilitaire. Le paquet ne démarre pas le service sans configuration.
 
-Pour les sauvegardes, restaurations et opérations de maintenance, consultez le [guide d’administration](docs/ADMINISTRATION.md). Aucune reprise des données de l’ancienne GMAO n’est prévue.
+Pour les sauvegardes, restaurations et opérations de maintenance, consultez le [guide d’administration](docs/ADMINISTRATION.md). La reprise des données d’une autre GMAO est décrite dans [Importation et connecteur IA](docs/IMPORT-ET-IA.md).
 
 ## Documentation
 
 | Document | Contenu |
 |---|---|
 | [Installation](docs/INSTALLATION.md) | Installation Windows/Linux, comptes initiaux et chemins des données. |
-| [Administration](docs/ADMINISTRATION.md) | Utilitaire, sauvegarde, restauration, purge et contrôle des fichiers. |
+| [Administration](docs/ADMINISTRATION.md) | Utilitaire, sauvegarde, restauration, retour arrière, variables du service, purge et contrôle des fichiers. |
+| [Importation et connecteur IA](docs/IMPORT-ET-IA.md) | Reprise d’une autre GMAO et assistance facultative par un modèle. |
 | [Plan d’architecture](docs/PLAN.md) | Architecture et feuille de route historique ; décisions et contrats précisent les choix réalisés. |
 | [Intégration Supervision](docs/integration-supervision.md) | Contrat d’échange des compteurs et états par clé de service. |
 | [API phase 4](docs/API-PHASE-4.md) | Idempotence des sorties de pièces et consommations de réservations. |
@@ -185,7 +187,7 @@ Sous un shell POSIX :
 for f in static/*.js; do node --check "$f" || exit; done
 ```
 
-Les vérifications complémentaires définies dans le [workflow](.github/workflows/ci.yml) incluent `cargo fmt --all --check` et `node --test tests/*.test.js`. Les GitHub Actions ne tournent pas actuellement ; les badges ci-dessus décrivent les prérequis et la version, sans résultat de CI.
+Les vérifications complémentaires définies dans le [workflow](.github/workflows/ci.yml) incluent `cargo fmt --all --check`, `node --test tests/*.test.js`, `cargo audit` et une compilation avec Rust 1.95, la version minimale. Les GitHub Actions ne tournent pas actuellement ; les badges ci-dessus décrivent les prérequis et la version, sans résultat de CI.
 
 ## Sécurité
 

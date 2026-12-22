@@ -45,7 +45,16 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["std
 apex-build.workspace = true
 
 [dev-dependencies]
+# Relecture des PDF servis (lecteur partagé avec les tests d'apex-core).
+hayro = "0.10.0"
 tower = { version = "0.5.3", features = ["util"] }
+# Serveur S3 local (signature vérifiée) des tests de stockage ; 0.14 reste compatible Rust 1.95.
+s3s = "0.14.1"
+s3s-fs = "0.14.1"
+hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+# Décodage indépendant des e-mails reçus par le serveur SMTP de test (0.11 : Rust ancien admis).
+mail-parser = "0.11"
+base64 = "0.23.1"
 
 [target."cfg(windows)".dependencies]
 windows-service = "0.7"

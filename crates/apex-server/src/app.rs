@@ -285,30 +285,8 @@ pub async fn run(
             format!("Dossier des documents inaccessible : {e}"),
         )
     })?;
-    let secret_file = layout.data_dir.join("secret.key");
-    if !secret_file.exists() {
-        use rand::RngCore;
-        let mut key = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut key);
-        if let Err(e) = write_private_file(&secret_file, &key) {
-            let _ = std::fs::remove_file(&secret_file);
-            return Err(StartupError::new(
-                exit::DATABASE,
-                format!("Création de la clé secrète impossible : {e}"),
-            ));
-        }
-    }
-    let key: [u8; 32] = std::fs::read(&secret_file)
-        .map_err(|e| {
-            StartupError::new(
-                exit::DATABASE,
-                format!("Lecture de la clé secrète impossible : {e}"),
-            )
-        })?
-        .try_into()
-        .map_err(|_| {
-            StartupError::new(exit::DATABASE, "Clé secrète invalide (32 octets attendus)")
-        })?;
+    let key = load_secret_key(&layout.data_dir.join("secret.key"))
+        .map_err(|e| StartupError::new(exit::DATABASE, e))?;
     let files = apex_core::documents::storage::FileStore::new(files_dir, key);
     let exploitation_task = crate::exploitation::scheduler(
         pool.clone(),
@@ -539,6 +517,42 @@ fn write_control_token(path: &std::path::Path, token: &str) -> std::io::Result<(
     write_private_file(path, token.as_bytes())
 }
 
+/// Lit la clé de chiffrement, en la créant si elle manque. Un fichier de taille invalide est mis
+/// de côté (jamais détruit) et remplacé : le moteur démarre, et les secrets chiffrés avec
+/// l'ancienne clé sont signalés comme illisibles. Une erreur d'accès au fichier reste bloquante.
+fn load_secret_key(path: &std::path::Path) -> Result<[u8; 32], String> {
+    // Un remplacement accorde la lecture au compte du service, même lancé par un administrateur.
+    let mut replacing = false;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if let Ok(key) = bytes.try_into() {
+                return Ok(key);
+            }
+            let aside = path.with_file_name(format!(
+                "secret.key.invalide-{}",
+                chrono::Utc::now().format("%Y%m%d%H%M%S%3f")
+            ));
+            std::fs::rename(path, &aside)
+                .map_err(|e| format!("Clé secrète invalide, impossible à mettre de côté : {e}"))?;
+            warn!(
+                "Clé secrète invalide, conservée sous {} et remplacée : ressaisissez les secrets (IA, SMTP, S3)",
+                aside.display()
+            );
+            replacing = true;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Lecture de la clé secrète impossible : {e}")),
+    }
+    use rand::RngCore;
+    let mut key = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut key);
+    if let Err(e) = write_private_file_with_service(path, &key, replacing) {
+        let _ = std::fs::remove_file(path);
+        return Err(format!("Création de la clé secrète impossible : {e}"));
+    }
+    Ok(key)
+}
+
 /// Restaure la clé en préservant les autorisations du fichier existant.
 pub(crate) fn restore_private_file(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     // Conserver le fichier et ses ACL, notamment les droits du compte de service.
@@ -692,6 +706,26 @@ mod restore_tests {
                 0o600
             );
         }
+    }
+
+    #[test]
+    fn cle_absente_recreee_et_cle_abimee_mise_de_cote() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secret.key");
+        let created = super::load_secret_key(&path).unwrap();
+        assert_eq!(super::load_secret_key(&path).unwrap(), created);
+
+        std::fs::write(&path, b"trop court").unwrap();
+        let replaced = super::load_secret_key(&path).unwrap();
+        assert_ne!(replaced, created);
+        assert_eq!(std::fs::read(&path).unwrap(), replaced);
+        let aside: Vec<_> = std::fs::read_dir(temp.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".invalide-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), b"trop court");
     }
 
     #[test]

@@ -40,6 +40,7 @@ fn fields(section: &str) -> Result<&'static [(&'static str, &'static str)], Main
             ("defaults", "alerts.defaults"),
         ],
         "audit" => &[("retention_days", "audit.retention_days")],
+        "labor" => &[("hourly_rate_cents", "labor.hourly_rate_cents")],
         _ => return Err(MaintError::NotFound("Paramètres".into())),
     })
 }
@@ -59,7 +60,8 @@ async fn read(conn: &mut SqliteConnection, section: &str) -> Result<Value, Maint
             | "session_timeout_min"
             | "stock_alert_threshold"
             | "overdue_digest_hour"
-            | "retention_days" => json!(v.parse::<i64>().unwrap_or(0)),
+            | "retention_days"
+            | "hourly_rate_cents" => json!(v.parse::<i64>().unwrap_or(0)),
             "defaults" => serde_json::from_str(&v).unwrap_or(json!({})),
             _ => json!(v),
         };
@@ -84,13 +86,15 @@ fn validate(field: &str, v: &Value) -> Result<(), MaintError> {
         | "session_timeout_min"
         | "stock_alert_threshold"
         | "overdue_digest_hour"
-        | "retention_days" => {
+        | "retention_days"
+        | "hourly_rate_cents" => {
             let n = v.as_i64().ok_or_else(invalid)?;
             let (min, max) = match field {
                 "port" => (1, 65535),
                 "session_timeout_min" => (15, 10080),
                 "stock_alert_threshold" => (0, 1_000_000_000),
                 "overdue_digest_hour" => (0, 23),
+                "hourly_rate_cents" => (0, 100_000_000),
                 _ => (365, 36500),
             };
             if !(min..=max).contains(&n) {
@@ -163,6 +167,15 @@ pub async fn save(
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = read(&mut tx, section).await?;
+    // Le serveur SMTP et l'adresse publique décident où partent les liens de réinitialisation,
+    // y compris ceux des administrateurs : un droit `settings.edit` délégué ne suffit pas.
+    if section == "smtp"
+        || map
+            .get("public_base_url")
+            .is_some_and(|v| v != &before["public_base_url"])
+    {
+        store::require_admin(actor)?;
+    }
     for (k, v) in map {
         if k == "password" {
             put(

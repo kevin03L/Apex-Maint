@@ -47,7 +47,7 @@ Sous un shell POSIX :
 for f in static/*.js; do node --check "$f" || exit; done
 ```
 
-Le [workflow de référence](.github/workflows/ci.yml) prévoit aussi `cargo fmt --all --check` et `node --test tests/*.test.js`. Les Actions ne tournent pas actuellement : indiquez les contrôles réellement exécutés et leurs résultats, ainsi que toute vérification bloquée. Pour Android, suivez les [instructions de compilation et de recette](android/README.md).
+Le [workflow de référence](.github/workflows/ci.yml) prévoit aussi `cargo fmt --all --check`, `node --test tests/*.test.js`, `cargo audit` et une compilation avec Rust 1.95, la version minimale déclarée. Les Actions ne tournent pas actuellement : indiquez les contrôles réellement exécutés et leurs résultats, ainsi que toute vérification bloquée. Pour Android, suivez les [instructions de compilation et de recette](android/README.md).
 
 Pour une modification documentaire, vérifiez les liens relatifs, les images et le rendu Markdown ; pour un SVG, vérifiez aussi que le XML est bien formé.
 

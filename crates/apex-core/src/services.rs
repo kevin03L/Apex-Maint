@@ -1,6 +1,7 @@
 //! Services d'authentification et initialisation contrôlée du socle.
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 
 use crate::{
@@ -11,12 +12,17 @@ use crate::{
 
 pub const LOGIN_MAX_FAILURES: i64 = 5;
 pub const LOGIN_LOCK_SECONDS: i64 = 60;
+/// Échecs tolérés par adresse sur la fenêtre, tous comptes confondus (balayage d'identifiants).
+pub const LOGIN_IP_MAX_FAILURES: u32 = 50;
+const LOGIN_IP_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+type Failures = std::collections::HashMap<String, (std::time::Instant, u32)>;
 
 #[derive(Clone)]
 pub struct Auth {
     pool: SqlitePool,
     ttl: Duration,
     lock_seconds: i64,
+    failures: std::sync::Arc<std::sync::Mutex<Failures>>,
 }
 
 #[derive(Clone)]
@@ -66,6 +72,33 @@ impl Auth {
             pool,
             ttl: Duration::hours(ttl_hours.into()),
             lock_seconds,
+            failures: Default::default(),
+        }
+    }
+
+    fn check_ip(&self, ip: Option<&str>) -> Result<(), MaintError> {
+        let Some(ip) = ip else { return Ok(()) };
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures.retain(|_, (start, _)| start.elapsed() < LOGIN_IP_WINDOW);
+        match failures.get(ip) {
+            Some((_, count)) if *count >= LOGIN_IP_MAX_FAILURES => {
+                Err(MaintError::TooManyRequests(
+                    "Trop de tentatives depuis cette adresse, réessayez dans quelques minutes"
+                        .into(),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn record_failure(&self, ip: Option<&str>) {
+        let Some(ip) = ip else { return };
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if failures.len() < 10_000 || failures.contains_key(ip) {
+            failures
+                .entry(ip.to_string())
+                .or_insert_with(|| (std::time::Instant::now(), 0))
+                .1 += 1;
         }
     }
 
@@ -142,8 +175,9 @@ impl Auth {
         ip: Option<&str>,
         agent: Option<&str>,
     ) -> Result<(User, String), MaintError> {
+        self.check_ip(ip)?;
         // L'authentification précède la construction d'Actor : aucune donnée métier n'est publiée ici.
-        let snapshot:Option<User>=sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE username=? COLLATE NOCASE AND deleted_at IS NULL"))
+        let snapshot:Option<User>=sqlx::query_as(AssertSqlSafe(format!("SELECT {USER_COLUMNS} FROM users WHERE username=? COLLATE NOCASE AND deleted_at IS NULL")))
             .bind(username.trim()).fetch_optional(&self.pool).await?;
         let valid = password::verify(
             plain,
@@ -154,7 +188,7 @@ impl Auth {
         )
         .await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let current:Option<User>=sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE username=? COLLATE NOCASE AND deleted_at IS NULL"))
+        let current:Option<User>=sqlx::query_as(AssertSqlSafe(format!("SELECT {USER_COLUMNS} FROM users WHERE username=? COLLATE NOCASE AND deleted_at IS NULL")))
             .bind(username.trim()).fetch_optional(&mut *tx).await?;
         let Some(mut user) = current.filter(|u| u.active) else {
             store::audit(
@@ -172,6 +206,7 @@ impl Auth {
             )
             .await?;
             tx.commit().await?;
+            self.record_failure(ip);
             return Err(denied());
         };
         let actor = Actor::new(
@@ -224,6 +259,7 @@ impl Auth {
                 .await?;
             }
             tx.commit().await?;
+            self.record_failure(ip);
             return Err(denied());
         }
         let token = password::generate_token();
@@ -281,9 +317,9 @@ impl Auth {
         if Utc::now() - date(&last)? >= timeout {
             return Err(denied());
         }
-        let user: User = sqlx::query_as(&format!(
+        let user: User = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT {USER_COLUMNS} FROM users WHERE id=? AND deleted_at IS NULL AND active=1"
-        ))
+        )))
         .bind(&uid)
         .fetch_optional(&mut *tx)
         .await?

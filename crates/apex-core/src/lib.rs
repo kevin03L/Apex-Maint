@@ -11,12 +11,15 @@ pub mod exploitation;
 #[cfg(test)]
 #[path = "exploitation_tests.rs"]
 mod exploitation_tests;
+pub mod import;
 pub mod integration;
 #[cfg(test)]
 #[path = "integration_tests.rs"]
 mod integration_tests;
 pub mod interventions;
+pub mod llm;
 pub mod maintenance;
+pub mod metier;
 pub mod pilotage;
 pub mod referentiel;
 pub mod services;

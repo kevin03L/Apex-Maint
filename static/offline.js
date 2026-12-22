@@ -141,6 +141,8 @@ async function saveSnapshot(snapshotData, currentUserId, currentSiteId, customID
     const collections = [
       'equipments',
       'production_lines',
+      'zones',
+      'failure_causes',
       'counters',
       'parts',
       'users',
@@ -274,7 +276,8 @@ async function putSnapshotItem(collection, id, data, customIDB) {
 /**
  * Enfile une nouvelle opération à destination du serveur.
  * Paramètres :
- * - type : 'create_intervention' | 'take_intervention' | 'record_time' | 'patch_intervention' | 'complete_intervention'
+ * - type : 'create_intervention' | 'take_intervention' | 'record_time' | 'patch_intervention' |
+ *   'check_item' | 'complete_intervention'
  * - url : chemin de l'API (ex: '/api/interventions')
  * - method : POST | PUT | PATCH
  * - body : corps JSON
@@ -374,6 +377,75 @@ async function removeOperation(opId, customIDB) {
     const req = store.delete(opId);
     req.onsuccess = () => resolve();
     req.onerror = e => reject(e.target.error);
+  });
+}
+
+/**
+ * Abandonne une opération. Abandonner une déclaration retire aussi les opérations qui
+ * dépendaient de son identifiant provisoire (elles ne pourraient jamais aboutir) et
+ * l'intervention provisoire de l'instantané.
+ */
+async function abandonOperation(opId, customIDB) {
+  const all = await getAllOperations(customIDB);
+  const target = all.find(op => op.id === opId);
+  if (!target) return;
+  const removed = new Set([target.id]);
+  const temporary = target.temp_id && target.temp_id.startsWith('temp_') ? [target.temp_id] : [];
+  // Les sous-interventions créées hors ligne forment une chaîne d'identifiants provisoires.
+  for (let i = 0; i < temporary.length; i++) {
+    for (const op of all) {
+      if (op.depends_on !== temporary[i]) continue;
+      removed.add(op.id);
+      if (op.temp_id && op.temp_id.startsWith('temp_')) temporary.push(op.temp_id);
+    }
+  }
+  const db = await openOfflineDB(customIDB);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['outbox', 'snapshot'], 'readwrite');
+    for (const id of removed) tx.objectStore('outbox').delete(id);
+    for (const id of temporary) tx.objectStore('snapshot').delete(`interventions:${id}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = e => reject(e.target.error);
+  });
+}
+
+/**
+ * Remplace une opération refusée par sa version corrigée, sous un nouvel identifiant (le serveur
+ * mémorise le refus sous l'ancienne clé). `before` liste les opérations à envoyer juste avant.
+ * Tout se fait dans une seule transaction : la saisie ne peut pas se perdre en route.
+ */
+async function replaceOperation(opId, changes, before, customIDB) {
+  const all = await getAllOperations(customIDB);
+  const target = all.find(op => op.id === opId);
+  if (!target) return null;
+  // Envoyer sur la version actuelle vaut aussi pour ce qui suit sur la même intervention :
+  // sans cela, chaque envoi suivant serait refusé à son tour.
+  const released = changes && changes.if_unmodified_since === null && target.depends_on
+    ? all.filter(op => op.id !== opId && op.status === 'pending' && op.depends_on === target.depends_on)
+      .map(op => ({ ...op, if_unmodified_since: null }))
+    : [];
+  const fresh = {
+    status: 'pending', error_message: null, error_status: null, conflict_data: null
+  };
+  const corrected = { ...target, ...changes, ...fresh, id: generateUuid() };
+  const anchor = Date.parse(target.created_at);
+  const first = (before || []).map((op, index, all) => ({
+    ...target,
+    temp_id: null,
+    if_unmodified_since: null,
+    ...op,
+    ...fresh,
+    id: generateUuid(),
+    created_at: new Date(anchor - (all.length - index)).toISOString()
+  }));
+  const db = await openOfflineDB(customIDB);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('outbox', 'readwrite');
+    const store = tx.objectStore('outbox');
+    for (const op of [...released, ...first, corrected]) store.put(op);
+    store.delete(opId);
+    tx.oncomplete = () => resolve(corrected);
+    tx.onerror = e => reject(e.target.error);
   });
 }
 
@@ -512,7 +584,18 @@ async function acknowledgeOperation(op, serverItem, pendingOps, customIDB) {
  * - currentSiteId : identifiant du site courant
  * Renvoie un rapport { sent: number, conflicts: number, blocked: number, stoppedReason: string|null }
  */
-async function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
+let syncRunning = null;
+
+/** Une seule synchronisation à la fois : un second appel attend le résultat de celle en cours. */
+function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
+  if (!syncRunning) {
+    syncRunning = runSync(fetchFn, currentUserId, currentSiteId, customIDB)
+      .finally(() => { syncRunning = null; });
+  }
+  return syncRunning;
+}
+
+async function runSync(fetchFn, currentUserId, currentSiteId, customIDB) {
   const pendingOps = await getPendingOperations(customIDB);
   const report = {
     total: pendingOps.length,
@@ -584,6 +667,12 @@ async function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
       try {
         resData = await response.json();
       } catch (_) {
+        // Un portail captif ou un proxy peut répondre 200 sans que le serveur ait rien reçu :
+        // l'opération reste en file.
+        if (response.status !== 204) {
+          report.stoppedReason = 'INVALID_RESPONSE';
+          break;
+        }
         resData = {};
       }
 
@@ -608,8 +697,9 @@ async function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
 
       await acknowledgeOperation(op, resData, pendingOps, customIDB);
       report.sent++;
-    } else if (response.status === 409 || response.status === 403 || response.status === 400 || response.status === 412 || response.status === 422) {
-      // Conflit ou refus métier -> passage en "À résoudre"
+    } else if ([400, 403, 404, 409, 410, 412, 413, 415, 422].includes(response.status)) {
+      // Conflit ou refus métier -> passage en "À résoudre". Le 404 en fait partie : une
+      // intervention supprimée sur le serveur ne doit pas bloquer le reste de la file.
       let errorMsg = `Erreur ${response.status}`;
       let errBody = null;
       try {
@@ -623,6 +713,16 @@ async function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
 
       await markOperationConflict(op.id, errorMsg, response.status, errBody, customIDB);
       report.conflicts++;
+
+      // Une clôture refusée n'a pas eu lieu : l'intervention reste à clôturer sur l'appareil.
+      if (op.type === 'complete_intervention' && op.depends_on) {
+        const item = await getSnapshotItem('interventions', op.depends_on, customIDB);
+        if (item && item.status === 'completed') {
+          item.status = 'in_progress';
+          item.completed_at = null;
+          await putSnapshotItem('interventions', op.depends_on, item, customIDB);
+        }
+      }
 
       // Bloquer les opérations dépendant de la même intervention
       if (op.temp_id) blockedIds.add(op.temp_id);
@@ -814,6 +914,15 @@ async function localCompleteIntervention(interventionId, params, currentUserId, 
   const occurredAt = new Date().toISOString();
 
   if (item) {
+    const done = new Map(((params && params.checklist) || []).map(entry => [entry.id, entry.done]));
+    if (Array.isArray(item.checklist)) {
+      for (const line of item.checklist) {
+        if (done.has(line.id)) line.done_at = done.get(line.id) ? line.done_at || occurredAt : null;
+      }
+    }
+    for (const key of ['symptom', 'cause', 'remedy', 'failure_cause_id']) {
+      if (params && params[key]) item[key] = params[key];
+    }
     item.status = 'completed';
     item.completed_at = occurredAt;
     if (params && params.solution_report) item.solution_report = params.solution_report;
@@ -832,6 +941,29 @@ async function localCompleteIntervention(interventionId, params, currentUserId, 
     site_id: currentSiteId,
     occurred_at: occurredAt,
     if_unmodified_since: interventionId.startsWith('temp_') || !item ? null : item.server_updated_at
+  }, customIDB);
+}
+
+/**
+ * Coche une opération de gamme hors ligne : PUT /api/interventions/:id/checklist/:item.
+ * L'envoi répété est sans effet, et ne modifie pas la version de l'intervention.
+ */
+async function localCheckItem(interventionId, itemId, done, currentUserId, currentSiteId, customIDB) {
+  const occurredAt = new Date().toISOString();
+  const item = await getSnapshotItem('interventions', interventionId, customIDB);
+  const line = item && Array.isArray(item.checklist) ? item.checklist.find(c => c.id === itemId) : null;
+  if (!line) throw new Error('Opération absente de l’instantané local.');
+  line.done_at = done ? occurredAt : null;
+  await putSnapshotItem('interventions', interventionId, item, customIDB);
+  await enqueueOperation({
+    type: 'check_item',
+    url: `/api/interventions/${interventionId}/checklist/${itemId}`,
+    method: 'PUT',
+    body: { done, note: line.note || null },
+    depends_on: interventionId,
+    user_id: currentUserId,
+    site_id: currentSiteId,
+    occurred_at: occurredAt
   }, customIDB);
 }
 
@@ -861,6 +993,7 @@ if (typeof module !== 'undefined' && module.exports) {
     getUnsyncedOperations,
     checkCacheOwner,
     removeOperation,
+    abandonOperation,
     markOperationConflict,
     rewriteTemporaryId,
     syncOutbox,
@@ -868,7 +1001,9 @@ if (typeof module !== 'undefined' && module.exports) {
     localTakeIntervention,
     localRecordTime,
     localPatchIntervention,
-    localCompleteIntervention
+    localCompleteIntervention,
+    localCheckItem,
+    replaceOperation
   };
 }
 
@@ -890,6 +1025,7 @@ if (typeof window !== 'undefined') {
     getUnsyncedOperations,
     checkCacheOwner,
     removeOperation,
+    abandonOperation,
     markOperationConflict,
     rewriteTemporaryId,
     syncOutbox,
@@ -897,6 +1033,8 @@ if (typeof window !== 'undefined') {
     localTakeIntervention,
     localRecordTime,
     localPatchIntervention,
-    localCompleteIntervention
+    localCompleteIntervention,
+    localCheckItem,
+    replaceOperation
   };
 }

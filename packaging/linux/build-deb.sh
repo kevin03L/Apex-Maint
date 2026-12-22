@@ -17,7 +17,10 @@ find "$root/usr/share/apex-maint/static" -type f -exec chmod 644 {} +
 install -m644 packaging/linux/systemd/apex-maint.service "$root/lib/systemd/system/"
 install -m644 packaging/linux/polkit/50-apex-maint.rules "$root/usr/share/polkit-1/rules.d/"
 install -m644 packaging/linux/apex-maint-admin.desktop "$root/usr/share/applications/"
-install -m644 README.md docs/INSTALLATION.md docs/ADMINISTRATION.md "$root/usr/share/doc/apex-maint/"
+install -m644 README.md docs/INSTALLATION.md docs/ADMINISTRATION.md docs/IMPORT-ET-IA.md docs/MISE-EN-PRODUCTION.md "$root/usr/share/doc/apex-maint/"
+# Chemin cité par IMPORT-ET-IA.md : demo/donnees-demo.json.
+install -d "$root/usr/share/doc/apex-maint/demo"
+install -m644 docs/demo/donnees-demo.json "$root/usr/share/doc/apex-maint/demo/"
 install -m644 packaging/linux/copyright "$root/usr/share/doc/apex-maint/copyright"
 install -m644 crates/apex-core/assets/fonts/LICENSE-LiberationSans.txt "$root/usr/share/doc/apex-maint/"
 install -d "$root/usr/share/icons/hicolor/scalable/apps" "$root/usr/share/icons/hicolor/256x256/apps"
@@ -29,7 +32,7 @@ Package: apex-maint
 Version: $version
 Architecture: $arch
 Maintainer: kevin03L
-Depends: libc6, libgcc-s1, libstdc++6, libx11-6, libxcb1, libxkbcommon0, libwayland-client0, libvulkan1, adduser
+Depends: ca-certificates, libc6, libgcc-s1, libstdc++6, libx11-6, libxcb1, libxkbcommon0, libwayland-client0, libvulkan1, adduser
 Section: utils
 Priority: optional
 Description: GMAO multi-sites Apex Maint

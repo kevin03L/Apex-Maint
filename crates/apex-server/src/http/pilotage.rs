@@ -43,6 +43,7 @@ pub fn routes() -> Router<AppState> {
         .route("/settings/general", get(general_get).put(general_put))
         .route("/settings/security", get(security_get).put(security_put))
         .route("/settings/stock", get(stock_get).put(stock_put))
+        .route("/settings/labor", get(labor_get).put(labor_put))
         .route("/settings/smtp", get(smtp_get).put(smtp_put))
         .route("/settings/alerts", get(alerts_get).put(alerts_put))
         .route(
@@ -189,6 +190,7 @@ macro_rules! section {
 section!(general_get, general_put, "general");
 section!(security_get, security_put, "security");
 section!(stock_get, stock_put, "stock");
+section!(labor_get, labor_put, "labor");
 section!(smtp_get, smtp_put, "smtp");
 section!(alerts_get, alerts_put, "alerts");
 section!(audit_settings_get, audit_settings_put, "audit");
@@ -264,7 +266,7 @@ async fn download(
     s: &AppState,
     session: &Session,
     name: &str,
-    // Jeu de colonnes : nom de la liste, « rapport » ou « intervention ».
+    // Jeu de colonnes : nom de la liste ou « rapport ».
     columns: &str,
     p: exports::Params,
     rows: Vec<Value>,
@@ -377,50 +379,39 @@ async fn intervention_pdf(
     session.actor.require_permission(Permission::ExportsRun)?;
     let intervention =
         apex_core::interventions::get_intervention(&s.pool, &session.actor, &id).await?;
-    let mut information = json!(intervention);
-    // Intervenants et temps sur une ligne : le tableau générique ignore les listes imbriquées.
-    let technicians: Vec<String> = intervention
-        .technicians
-        .iter()
-        .map(|t| {
-            let lead = if t.is_lead { " (responsable)" } else { "" };
-            match t.duration_minutes {
-                Some(m) => format!("{}{lead} : {m} min", t.display_name),
-                None => format!("{}{lead}", t.display_name),
-            }
-        })
-        .collect();
-    information["technicians_summary"] = json!(technicians.join(", "));
-    if let Some(e) = &intervention.equipment {
-        information["equipment_label"] = json!(format!("{} — {}", e.code, e.name));
-    }
-    let mut rows = Vec::new();
-    // Les pièces exigent leur permission de vue, y compris dans une fiche exportée.
-    if session.actor.can(Permission::StockView) {
-        let mut total = 0;
-        for p in apex_core::stock::list_intervention_parts(&s.pool, &session.actor, &id).await? {
-            let cost = p.quantity * p.unit_price_cents;
-            total += cost;
-            let mut row = json!(p);
-            row["cost_cents"] = json!(cost);
-            rows.push(row);
-        }
-        information["parts_cost_cents"] = json!(total);
-    }
-    if let Some(plan_id) = information["maintenance_plan"]["id"].as_str() {
+    // Les pièces et les coûts exigent la permission de vue du stock, comme le rapport des coûts.
+    let parts = if session.actor.can(Permission::StockView) {
+        Some(apex_core::stock::list_intervention_parts(&s.pool, &session.actor, &id).await?)
+    } else {
+        None
+    };
+    let mut plan_url = None;
+    if let Some(plan) = &intervention.maintenance_plan {
         let base = settings::raw(&mut *s.pool.acquire().await?, "public_base_url").await?;
-        information["maintenance_plan_url"] = json!(format!(
-            "{}/#/maintenance/{plan_id}",
-            base.trim_end_matches('/')
-        ));
+        if let (Some(plan_id), false) = (plan["id"].as_str(), base.is_empty()) {
+            let base = base.trim_end_matches('/');
+            plan_url = Some(format!("{base}/#/maintenance/{plan_id}"));
+        }
     }
-    rows.insert(0, information);
+    let bytes = exports::intervention_sheet(&intervention, parts.as_deref(), plan_url.as_deref())?;
     let mut p = BTreeMap::new();
     p.insert("format".into(), "pdf".into());
     p.insert("intervention_id".into(), id);
-    download(&s, &session, "intervention", "intervention", p, rows, false).await
+    let count = 1 + parts.map_or(0, |parts| parts.len());
+    exports::record(&s.pool, &session.actor, "intervention", "pdf", &p, count).await?;
+    let filename = format!(
+        "attachment; filename=\"intervention_{}.pdf\"",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/pdf"),
+            (header::CONTENT_DISPOSITION, filename.as_str()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
-
 #[cfg(test)]
 mod tests {
     //! Les contrats HTTP restent vérifiables indépendamment des ACL du cycle de vie Windows.

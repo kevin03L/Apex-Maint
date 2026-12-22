@@ -19,16 +19,23 @@ fun Int.j() = JsonPrimitive(this)
     val equipments: List<JsonObject> = emptyList(), val production_lines: List<JsonObject> = emptyList(),
     val counters: List<JsonObject> = emptyList(), val parts: List<JsonObject> = emptyList(),
     val users: List<JsonObject> = emptyList(), val interventions: List<JsonObject> = emptyList(),
-    val technicians: List<JsonObject> = emptyList(), val intervention_ids: List<String> = emptyList())
+    val technicians: List<JsonObject> = emptyList(), val intervention_ids: List<String> = emptyList(),
+    val zones: List<JsonObject> = emptyList(), val failure_causes: List<JsonObject> = emptyList())
 
-data class Actor(val userId: String, val siteId: String, val permissions: Set<String>, val isAdmin: Boolean = false) {
+data class Actor(val userId: String, val siteId: String, val permissions: Set<String>, val isAdmin: Boolean = false,
+    val role: String = "") {
     val scope get() = "$userId:$siteId"
     fun can(permission: String) = isAdmin || permission in permissions
 }
 enum class HttpDisposition { SESSION, CONFLICT, RETRY }
+/** Un refus 4xx ne changera pas en le répétant : il passe en conflit au lieu de bloquer la file. */
 fun disposition(code: Int) = when (code) {
     401 -> HttpDisposition.SESSION
-    400, 403, 409, 412, 422 -> HttpDisposition.CONFLICT
+    408, 425, 429 -> HttpDisposition.RETRY
+    in 400..499 -> HttpDisposition.CONFLICT
     else -> HttpDisposition.RETRY
 }
-class ApiFailure(val status: Int, override val message: String, val code: String? = null) : Exception(message)
+/** Élément manquant signalé par le serveur : `kind` vaut « operation » ou « field ». */
+@Serializable data class Missing(val kind: String, val id: String, val label: String)
+class ApiFailure(val status: Int, override val message: String, val code: String? = null,
+    val missing: List<Missing> = emptyList()) : Exception(message)

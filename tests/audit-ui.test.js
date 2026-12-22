@@ -25,6 +25,9 @@ function fonction(name, next) {
   return app.slice(app.indexOf(`function ${name}(`), app.indexOf(`function ${next}(`));
 }
 
+/** La vraie détection « hors ligne » de l'application. */
+const horsLigne = app.slice(app.indexOf('function isOffline('), app.indexOf('/** Durée pendant laquelle'));
+
 test('A12. Le formulaire conserve le PATCH en ligne et utilise la file hors ligne', async () => {
   for (const { online, report } of [
     { online: true, report: ' Réparé ' }, { online: false, report: ' Réparé ' },
@@ -40,6 +43,7 @@ test('A12. Le formulaire conserve le PATCH en ligne et utilise la file hors lign
         localPatchIntervention: async (...args) => calls.push(['local', ...args]) },
       closeModal() {}, notify() {}, loadInterventionDetail: async () => {},
     });
+    vm.runInContext(horsLigne, context);
     vm.runInContext('async ' + fonction('handleEditInterventionSubmit', 'interventionProgress').replace(/async\s*$/, ''), context);
     context.form = { dataset: { args: '"i"' }, title: { value: 'Titre' }, description: { value: 'Diagnostic' },
       priority: { value: 'high' }, machine_state: { value: 'ARRET' } };
@@ -157,6 +161,7 @@ test('M2. Les actions hors ligne utilisent les fonctions locales et refusent le 
       localCompleteIntervention: async (...args) => calls.push(['complete', ...args])
     }
   });
+  vm.runInContext(horsLigne, context);
   vm.runInContext('async ' + fonction('interventionProgress', 'takeIntervention').replace(/async\s*$/, ''), context);
   await vm.runInContext("interventionProgress('/api/interventions/i/take', {body:{}})", context);
   await vm.runInContext("interventionProgress('/api/interventions/i/technicians/tech/time', {body:{duration_minutes:45}})", context);

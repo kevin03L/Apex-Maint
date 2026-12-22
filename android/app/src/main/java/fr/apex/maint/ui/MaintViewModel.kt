@@ -1,6 +1,7 @@
 package fr.apex.maint.ui
 
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -32,6 +33,8 @@ data class UiState(
     val refreshing: Boolean = false,
     val aliases: Map<String, String> = emptyMap(),
     val draftRevisions: Map<String, String> = emptyMap(),
+    val productionLines: List<JsonObject> = emptyList(), val zones: List<JsonObject> = emptyList(),
+    val failureCauses: List<JsonObject> = emptyList(),
 )
 
 class MaintViewModel(val container: AppContainer, private val saved: SavedStateHandle) : ViewModel() {
@@ -99,6 +102,9 @@ class MaintViewModel(val container: AppContainer, private val saved: SavedStateH
             val equipments = actor?.let { container.repo.collection(it, "equipments") }.orEmpty()
             val parts = actor?.let { container.repo.collection(it, "parts") }.orEmpty()
             val operations = actor?.let { container.repo.operations(it) }.orEmpty()
+            val productionLines = actor?.let { container.repo.collection(it, "production_lines") }.orEmpty()
+            val zones = actor?.let { container.repo.collection(it, "zones") }.orEmpty()
+            val failureCauses = actor?.let { container.repo.collection(it, "failure_causes") }.orEmpty()
             val lastSync = actor?.let { container.repo.item(it, "meta", "delta")?.text("generated_at") }
             val aliases = actor?.let { a -> container.repo.collection(a, "aliases").associate {
                 requireNotNull(it.text("id")) to requireNotNull(it.text("real_id")) } }.orEmpty()
@@ -111,7 +117,7 @@ class MaintViewModel(val container: AppContainer, private val saved: SavedStateH
             mutable.update { old -> old.copy(ready = true, server = container.serverUrl, session = session, actor = actor,
                 interventions = interventions, equipments = equipments, parts = parts,
                 operations = operations, lastSync = lastSync, aliases = aliases, draftRevisions = draftRevisions,
-                selected = selected,
+                selected = selected, productionLines = productionLines, zones = zones, failureCauses = failureCauses,
                 documents = old.documents.takeIf { actor?.scope == oldScope }.orEmpty(),
                 consumed = old.consumed.takeIf { actor?.scope == oldScope }.orEmpty(),
                 children = old.children.takeIf { actor?.scope == oldScope }.orEmpty()) }
@@ -216,6 +222,16 @@ class MaintViewModel(val container: AppContainer, private val saved: SavedStateH
         reload(); withContext(Dispatchers.Main) { if (mutable.value.resourceKey == "interventions:$id") select("interventions", id) }; container.schedule()
         mutable.update { it.copy(message = "Action enregistrée : envoi automatique dès que possible") }
     }
+    fun check(id: String, itemId: String, done: Boolean, note: String?) = run {
+        container.gate.withLock { container.repo.check(requireNotNull(container.actor), id, itemId, done, note) }
+        reload(); container.schedule()
+    }
+    /** La saisie corrigée reste affichée tant qu'elle n'est pas enregistrée. */
+    fun correct(op: Operation, body: JsonObject, minutes: Int?, done: () -> Unit) = run {
+        container.gate.withLock { container.repo.correct(requireNotNull(container.actor), op.id, body, minutes) }
+        reload(); container.schedule(); withContext(Dispatchers.Main) { done() }
+        mutable.update { it.copy(message = "Clôture corrigée, remise en attente d’envoi") }
+    }
     fun review(op: Operation, done: (JsonObject?) -> Unit) = run {
         val fresh = container.gate.withLock {
             val a = requireNotNull(container.actor)
@@ -271,7 +287,7 @@ class MaintViewModel(val container: AppContainer, private val saved: SavedStateH
             val input = value.trim()
             require(input.isNotEmpty() && input.length <= 2048) { "Code vide ou trop long" }
             // Le QR web contient le code seul. Une URL de cette même instance est aussi acceptée.
-            val uri = Uri.parse(input)
+            val uri = input.toUri()
             val server = requireNotNull(container.serverUrl).toHttpUrl()
             if (input.contains("://")) {
                 val link = input.toHttpUrlOrNull()

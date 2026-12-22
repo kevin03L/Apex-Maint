@@ -1,6 +1,9 @@
-<network-security-config>
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
     <base-config cleartextTrafficPermitted="false">
-        <trust-anchors><certificates src="system" /><certificates src="user" /></trust-anchors>
+        <trust-anchors><certificates src="system" />
+            <!-- Voulu : l'autorité locale auto-signée de l'instance est installée par l'utilisateur. -->
+            <certificates src="user" tools:ignore="AcceptsUserCertificates" />
+        </trust-anchors>
     </base-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">localhost</domain>

@@ -743,7 +743,7 @@ async function api(path, options = {}) {
     headers,
   };
 
-  if (fetchOpts.body && typeof fetchOpts.body === 'object' && !(fetchOpts.body instanceof FormData)) {
+  if (fetchOpts.body && typeof fetchOpts.body === 'object' && !(fetchOpts.body instanceof FormData) && !(fetchOpts.body instanceof Blob)) {
     headers['Content-Type'] = 'application/json';
     fetchOpts.body = JSON.stringify(fetchOpts.body);
   }
@@ -751,7 +751,9 @@ async function api(path, options = {}) {
   let res;
   try {
     res = await fetch(path, fetchOpts);
+    state.serverUnreachable = false;
   } catch (_) {
+    state.serverUnreachable = true;
     const err = new Error('Serveur injoignable ou erreur réseau.');
     err.status = 0;
     throw err;
@@ -962,7 +964,7 @@ function isDocInline(doc) {
  * serveur sur des routes dédiées (absentes sans la permission stock.view).
  */
 async function fetchInterventionFull(id) {
-  if (navigator.onLine === false) {
+  if (isOffline()) {
     await ensureOfflineCacheOwner();
     const item = await ApexOffline.getLocalIntervention(id);
     if (!item) throw new Error('Intervention absente de l’instantané local.');
@@ -1074,32 +1076,33 @@ function confirmDialog(title, message, confirmLabel = 'Confirmer', danger = fals
 // 5. MODULES, PERMISSIONS ET RÔLES
 // ============================================================================
 
-/** Phase actuelle du projet (Phase 10 : Liaison Apex Supervision). */
-const CURRENT_PHASE = 10;
-
 /** Liste de tous les modules de l'application avec leur permission de vue requise. */
 const MODULES = [
   { grp: 'Pilotage' },
-  { id: 'tableau-de-bord', label: 'Tableau de bord', icon: 'i-dash', phase: 7, perm: 'dashboard.view' },
+  { id: 'tableau-de-bord', label: 'Tableau de bord', icon: 'i-dash', perm: 'dashboard.view' },
   { grp: 'Maintenance' },
-  { id: 'interventions', label: 'Interventions', icon: 'i-wrench', phase: 3, perm: 'interventions.view' },
-  { id: 'maintenance-preventive', label: 'Maintenance préventive', icon: 'i-cal', phase: 5, perm: 'maintenance.view' },
-  { id: 'terrain', label: 'Terrain', icon: 'i-qrcode', phase: 9, perm: 'interventions.view' },
+  { id: 'interventions', label: 'Interventions', icon: 'i-wrench', perm: 'interventions.view' },
+  { id: 'maintenance-preventive', label: 'Maintenance préventive', icon: 'i-cal', perm: 'maintenance.view' },
+  { id: 'planning', label: 'Planning', icon: 'i-clock', perm: 'interventions.view' },
+  { id: 'terrain', label: 'Terrain', icon: 'i-qrcode', perm: 'interventions.view' },
   { grp: 'Référentiel' },
-  { id: 'equipements', label: 'Équipements', icon: 'i-gear', phase: 2, perm: 'equipments.view' },
-  { id: 'lignes-de-production', label: 'Lignes de production', icon: 'i-line', phase: 2, perm: 'production_lines.view' },
-  { id: 'emplacements', label: 'Emplacements', icon: 'i-pin', phase: 2, perm: 'locations.view' },
-  { id: 'fournisseurs', label: 'Fournisseurs', icon: 'i-truck', phase: 2, perm: 'suppliers.view' },
+  { id: 'equipements', label: 'Équipements', icon: 'i-gear', perm: 'equipments.view' },
+  { id: 'lignes-de-production', label: 'Lignes de production', icon: 'i-line', perm: 'production_lines.view' },
+  { id: 'emplacements', label: 'Emplacements', icon: 'i-pin', perm: 'locations.view' },
+  { id: 'fournisseurs', label: 'Fournisseurs', icon: 'i-truck', perm: 'suppliers.view' },
+  { id: 'referentiels', label: 'Référentiels', icon: 'i-layers', perm: 'production_lines.view' },
   { grp: 'Magasin' },
-  { id: 'stock', label: 'Pièces & stock', icon: 'i-box', phase: 4, perm: 'stock.view' },
-  { id: 'documents', label: 'Documents', icon: 'i-doc', phase: 6, perm: 'documents.view' },
+  { id: 'stock', label: 'Pièces & stock', icon: 'i-box', perm: 'stock.view' },
+  { id: 'documents', label: 'Documents', icon: 'i-doc', perm: 'documents.view' },
   { grp: 'Analyse' },
-  { id: 'reporting', label: 'Reporting', icon: 'i-chart', phase: 7, perm: 'reporting.view' },
-  { id: 'audit', label: "Journal d'audit", icon: 'i-audit', phase: 7, perm: 'audit.view' },
+  { id: 'reporting', label: 'Reporting', icon: 'i-chart', perm: 'reporting.view' },
+  { id: 'audit', label: "Journal d'audit", icon: 'i-audit', perm: 'audit.view' },
   { grp: 'Administration' },
-  { id: 'sites', label: 'Sites', icon: 'i-site', phase: 1, adminOnly: true },
-  { id: 'utilisateurs', label: 'Utilisateurs', icon: 'i-users', phase: 1, perm: 'users.view' },
-  { id: 'parametres', label: 'Paramètres', icon: 'i-cog', phase: 7, perm: 'settings.view' },
+  { id: 'sites', label: 'Sites', icon: 'i-site', adminOnly: true },
+  { id: 'utilisateurs', label: 'Utilisateurs', icon: 'i-users', perm: 'users.view' },
+  { id: 'parametres', label: 'Paramètres', icon: 'i-cog', perm: 'settings.view' },
+  { id: 'importation', label: 'Importation', icon: 'i-upload', perm: 'imports.run' },
+  { id: 'connecteur-ia', label: 'Connecteur IA', icon: 'i-server', adminOnly: true },
 ];
 
 const DEFAULT_ROUTE = 'tableau-de-bord';
@@ -1114,6 +1117,7 @@ const PERMISSION_DOMAINS = [
       { key: 'dashboard.manage_defaults', label: 'Gérer les dispositions par défaut des rôles' },
       { key: 'reporting.view', label: 'Consulter les rapports et statistiques' },
       { key: 'exports.run', label: 'Exécuter des exports de données (CSV, Excel, PDF)' },
+      { key: 'imports.run', label: "Importer des données d'une autre GMAO" },
       { key: 'audit.view', label: "Consulter le journal d'audit" },
     ],
   },
@@ -1209,13 +1213,11 @@ const state = {
   equipmentsLineFilter: '',
   equipmentsViewMode: 'list', // 'list' | 'tree'
   equipmentsTree: [],
-  equipmentsTreeLoading: false,
   equipmentsTreeExpanded: new Set(),
   currentEquipmentDetailId: null,
 
   // Emplacements (Phase 2)
   locationsTree: [],
-  locationsTreeLoading: false,
   locationsTreeExpanded: new Set(),
 
   // Fournisseurs (Phase 2)
@@ -1235,12 +1237,10 @@ const state = {
   interventionsEquipmentFilter: '',
   interventionsQuickTab: 'all', // 'all' | 'active' | 'mine' | 'arret' | 'critical'
   currentInterventionDetail: null,
-  currentInterventionLoading: false,
 
   // Pièces & Stock (Phase 4)
   parts: [],
   partsNextCursor: null,
-  partsLoading: false,
   partsSearchQuery: '',
   partsCategoryFilter: '',
   partsSupplierFilter: '',
@@ -1249,20 +1249,15 @@ const state = {
   stockActiveTab: 'catalog', // 'catalog' | 'stock' | 'movements' | 'alerts'
 
   stockLevels: [],
-  stockLevelsLoading: false,
   stockLevelsLocationFilter: '',
 
   stockMovements: [],
   stockMovementsNextCursor: null,
-  stockMovementsLoading: false,
-  stockMovementsSearchQuery: '',
   stockMovementsTypeFilter: '',
 
   stockAlerts: [],
-  stockAlertsLoading: false,
 
   currentPartDetail: null,
-  currentPartLoading: false,
 
   // Maintenance préventive (Phase 5)
   maintenanceTab: 'plans', // 'plans' | 'schedule'
@@ -1277,9 +1272,7 @@ const state = {
   maintenancePlansDueFilter: 'all', // 'all' | 'overdue' | 'soon'
   maintenancePlansActiveFilter: '',
   maintenanceScheduleEvents: [],
-  maintenanceScheduleLoading: false,
   currentPlanDetail: null,
-  currentPlanLoading: false,
   currentPlanOccurrences: [],
   currentPlanOccurrencesNextCursor: null,
   currentPlanOccurrencesLoading: false,
@@ -1300,15 +1293,11 @@ const state = {
   documentsCategoryFilter: '',
 
   entityDocuments: new Map(),
-  entityDocumentsLoading: new Set(),
 
   settingsTab: 'storage', // 'storage' | 'files' | 'labels'
   storageBackends: [],
-  storageLoading: false,
   documentSettings: null,
-  documentSettingsLoading: false,
   labelSettings: null,
-  labelSettingsLoading: false,
   currentPrintEquipments: [],
   currentPrintOffset: 1,
 
@@ -1338,7 +1327,6 @@ const state = {
   reportingEquipmentId: '',
   reportingType: '',
   reportingData: null,
-  reportingLoading: false,
 
   // Journal d'audit
   auditItems: [],
@@ -1347,19 +1335,11 @@ const state = {
   auditFrom: '',
   auditTo: '',
   auditSiteId: '',
-  auditUserId: '',
   auditEntity: '',
   auditAction: '',
-  auditEntityId: '',
   auditQuery: '',
 
   // Paramètres Phase 7
-  settingsGeneral: null,
-  settingsSecurity: null,
-  settingsStock: null,
-  settingsSmtp: null,
-  settingsAlerts: null,
-  settingsAudit: null,
   settingsOutbox: [],
   settingsDashboardRole: 'responsable',
   settingsDashboardRoleLayout: null,
@@ -1375,19 +1355,13 @@ const state = {
   backupsLoading: false,
 
   // Phase 9 : Terrain, Hors-ligne & PWA
-  terrainPendingCount: 0,
-  terrainConflicts: [],
-  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
-  scannerStream: null,
 
   // Phase 10 : Intégrations & Supervision
   integrationSettings: null,
   integrationKeys: [],
-  integrationKeysNextCursor: null,
   integrationEvents: [],
   integrationEventsNextCursor: null,
   newlyCreatedKey: null,
-  supervisionStatuses: new Map(),
   filterSupervisionStopped: false,
 };
 
@@ -1453,6 +1427,63 @@ function applyBranding(b) {
   }
 }
 
+/** Vrai sans réseau, ou quand le serveur ne répond pas : les saisies passent par la file locale. */
+function isOffline() {
+  return navigator.onLine === false || state.serverUnreachable === true;
+}
+
+/** Durée pendant laquelle l'application se rouvre sans serveur après la dernière connexion. */
+const OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;
+
+/** Garde de quoi rouvrir l'application sans serveur : ni mot de passe ni jeton. */
+async function saveOfflineProfile(me) {
+  if (typeof ApexOffline === 'undefined') return;
+  try {
+    await ApexOffline.setMeta('session_profile', me && {
+      user: me.user, permissions: me.permissions || [], site: me.site || null, saved_at: Date.now()
+    });
+  } catch (_) { /* Sans stockage local, l'application reste utilisable en ligne. */ }
+}
+
+/**
+ * Après connexion, dans cet ordre : purge du cache d'un autre compte (qui efface aussi le profil),
+ * enregistrement du profil, envoi des saisies en attente, puis seulement nouvel instantané pour
+ * qu'il ne les écrase pas.
+ */
+async function resumeOfflineData(me) {
+  if (typeof ApexOffline === 'undefined') return;
+  try {
+    await ensureOfflineCacheOwner();
+    await saveOfflineProfile(me);
+    if ((await ApexOffline.getPendingOperations()).length) await triggerSyncNow();
+  } catch (_) { /* La file reste en place ; l'envoi sera retenté. */ }
+  await refreshOfflineSnapshot();
+}
+
+/** Rouvre la dernière session quand le serveur est injoignable ; faux s'il n'y en a pas. */
+async function restoreOfflineSession() {
+  if (typeof ApexOffline === 'undefined') return false;
+  let profile = null;
+  try {
+    profile = await ApexOffline.getMeta('session_profile');
+  } catch (_) {
+    return false;
+  }
+  if (!profile || !profile.user || Date.now() - profile.saved_at > OFFLINE_SESSION_MS) return false;
+  state.currentUser = profile.user;
+  state.permissions = new Set(profile.permissions);
+  state.site = profile.site;
+  state.mustChangePassword = false;
+  state.offlineSession = true;
+  hideAuthOverlay();
+  renderHeaderUser();
+  renderSiteSelect();
+  renderNav();
+  updateNetworkBanner();
+  await render();
+  return true;
+}
+
 /**
  * Vérifie l'état de la session au démarrage via GET /api/auth/me.
  */
@@ -1479,17 +1510,20 @@ async function checkAuth() {
       return false;
     }
 
+    state.offlineSession = false;
     hideAuthOverlay();
     renderHeaderUser();
     await loadSites();
     renderNav();
     await render();
     checkExploitationStatusAlert();
-    refreshOfflineSnapshot();
+    resumeOfflineData(me);
     return true;
   } catch (err) {
     if (err.status === 401) {
       showLoginScreen();
+    } else if (err.status === 0 && await restoreOfflineSession()) {
+      return true;
     } else {
       showLoginScreen('Serveur indisponible : vérifiez que le service Apex Maint est démarré.');
     }
@@ -1765,6 +1799,9 @@ function hideAuthOverlay() {
 
 /** Gère l'expiration ou la révocation de la session courante. */
 function handleSessionExpired() {
+  // Une session refusée par le serveur ne se rouvre plus hors ligne.
+  saveOfflineProfile(null);
+  state.offlineSession = false;
   state.staleSession = true;
   state.currentUser = null;
   state.permissions.clear();
@@ -2004,8 +2041,7 @@ function renderNav() {
 
   nav.innerHTML = items.map(m => {
     if (m.grp) return `<div class="grp">${esc(m.grp)}</div>`;
-    const badge = m.phase > CURRENT_PHASE ? `<span class="n" title="Prévu en phase ${esc(m.phase)}">P${esc(m.phase)}</span>` : '';
-    return `<a href="#/${esc(m.id)}" data-route="${esc(m.id)}" title="${esc(m.label)}">${icon(m.icon)}<span class="lab">${esc(m.label)}</span>${badge}</a>`;
+    return `<a href="#/${esc(m.id)}" data-route="${esc(m.id)}" title="${esc(m.label)}">${icon(m.icon)}<span class="lab">${esc(m.label)}</span></a>`;
   }).join('');
 }
 
@@ -2130,11 +2166,6 @@ async function render() {
 
   document.title = `${mod.label} — Apex Maint`;
 
-  if (mod.phase > CURRENT_PHASE) {
-    view.innerHTML = plannedPage(mod);
-    return;
-  }
-
   if (route === 'tableau-de-bord') {
     view.innerHTML = dashboardPage();
     await initDashboardPageView();
@@ -2195,8 +2226,8 @@ async function render() {
   } else if (route === 'parametres') {
     view.innerHTML = settingsPage();
     await initSettingsPageView();
-  } else {
-    view.innerHTML = plannedPage(mod);
+  } else if (window.ApexPages && window.ApexPages[route]) {
+    await window.ApexPages[route](view);
   }
 }
 
@@ -2209,17 +2240,6 @@ function accessDeniedPage() {
       <p>Vous ne disposez pas des permissions nécessaires pour accéder à cette rubrique.</p>
       <a href="#/tableau-de-bord" class="btn primary">${icon('i-dash')} <span>Retour au tableau de bord</span></a>
     </div>
-  `;
-}
-
-/** Écran affiché pour les modules des phases ultérieures. */
-function plannedPage(mod) {
-  return `
-    <section class="planned">
-      ${icon(mod.icon)}
-      <h1>${esc(mod.label)}</h1>
-      <p>Ce module est prévu en phase ${esc(mod.phase)} de la feuille de route d'Apex Maint.</p>
-    </section>
   `;
 }
 
@@ -2426,6 +2446,7 @@ const DASHBOARD_TITLES = {
   interventions_by_priority: 'Répartition par priorité',
   response_time: 'Temps de prise en charge',
   mtbf_mttr: 'Indicateurs MTBF / MTTR',
+  kpi_overview: 'Indicateurs de maintenance',
   downtime: "Temps d'arrêt",
   preventive_compliance: 'Respect des préventifs',
   parts_cost: 'Coût des pièces',
@@ -2718,6 +2739,20 @@ function renderWidgetContent(w, data) {
       `;
     }
 
+    case 'kpi_overview': {
+      const percent = v => (v === null || v === undefined ? '—' : `${Math.round(v * 10) / 10} %`);
+      const rows = [
+        ['Arriéré (ouvertes et en cours)', data.backlog],
+        ['Demandes à valider', data.pending_requests],
+        ['Interventions planifiées en retard', data.overdue],
+        ['Échéances préventives dépassées', data.preventive_overdue],
+        ['Part du préventif (clôturées)', percent(data.preventive_ratio_percent)],
+        ['Disponibilité des équipements', percent(data.availability_percent)],
+        ['Coût de maintenance', formatCents(data.total_cost_cents)],
+      ];
+      return `<table class="data-table"><tbody>${rows.map(([label, value]) => `<tr><td>${esc(label)}</td><td class="mono"><b>${esc(value)}</b></td></tr>`).join('')}</tbody></table>`;
+    }
+
     case 'mtbf_mttr': {
       if (data.no_failures) {
         return '<p class="hint">Aucune panne constatée sur la période sélectionnée.</p>';
@@ -2763,6 +2798,7 @@ function renderWidgetContent(w, data) {
     }
 
     case 'preventive_compliance': {
+      if (!data.due_count) return '<p class="hint">Aucune échéance due sur la période sélectionnée.</p>';
       const pct = data.compliance_percent || 0;
       const color = pct >= 80 ? 'var(--ok-text)' : (pct >= 50 ? 'var(--warn)' : 'var(--ko-text)');
       return `
@@ -3311,7 +3347,6 @@ async function loadReportingData() {
   const container = document.getElementById('reportingTabContent');
   if (!container) return;
 
-  state.reportingLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Calcul des indicateurs en cours…</p>`;
 
   try {
@@ -3333,7 +3368,6 @@ async function loadReportingData() {
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du calcul du rapport : ${esc(err.message)}</p>`;
   } finally {
-    state.reportingLoading = false;
   }
 }
 
@@ -3478,14 +3512,16 @@ function renderReportingContent() {
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Taux de conformité</span>
-          <span class="kpi-val ${colorClass}">${pct} %</span>
+          <span class="kpi-val ${data.due_count ? colorClass : ''}">${data.due_count ? `${pct} %` : '—'}</span>
         </div>
       </div>
 
       <div class="report-chart-grid">
         <div class="card">
           <h2>${icon('i-cal')} Taux de respect</h2>
-          ${renderSvgGauge({ percent: pct, label: 'Respect du préventif', color, size: 200 })}
+          ${data.due_count
+            ? renderSvgGauge({ percent: pct, label: 'Respect du préventif', color, size: 200 })
+            : '<p class="hint">Aucune échéance due sur la période sélectionnée.</p>'}
         </div>
         <div class="card">
           <h2>${icon('i-wrench')} Répartition par type de maintenance</h2>
@@ -4443,6 +4479,10 @@ function openEditUserModal(userId) {
         <label for="uEmail">Adresse e-mail</label>
         <input type="email" id="uEmail" name="email" value="${esc(user.email || '')}" placeholder="utilisateur@example.com" />
       </div>
+      <div class="form-group">
+        <label for="uRate">Taux horaire (laisser vide pour le taux général)</label>
+        <input type="number" id="uRate" name="hourly_rate" min="0" max="1000000" step="0.01" value="${user.hourly_rate_cents != null ? (user.hourly_rate_cents / 100).toFixed(2) : ''}" />
+      </div>
       <div class="form-row">
         <div class="form-group">
           <label for="uRole">Rôle</label>
@@ -4546,6 +4586,9 @@ async function handleEditUserSubmit(form) {
 
   const payload = { display_name };
   if (form.email) payload.email = form.email.value.trim() || null;
+  if (form.hourly_rate) {
+    payload.hourly_rate_cents = form.hourly_rate.value === '' ? null : Math.round(Number(form.hourly_rate.value) * 100);
+  }
   if (role !== undefined) payload.role = role;
   if (site_id !== undefined) payload.site_id = site_id;
   if (active !== undefined) payload.active = active;
@@ -5636,7 +5679,6 @@ async function loadEquipmentsTree() {
   const container = document.getElementById('equipmentsContainer');
   if (!container) return;
 
-  state.equipmentsTreeLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement de l'arborescence des équipements…</p>`;
 
   try {
@@ -5651,11 +5693,9 @@ async function loadEquipmentsTree() {
     }
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement de l'arborescence : ${esc(err.message)}</p>`;
-    state.equipmentsTreeLoading = false;
     return;
   }
 
-  state.equipmentsTreeLoading = false;
   renderEquipmentsTreeView();
 }
 
@@ -5894,7 +5934,7 @@ async function openEquipmentDetailModal(equipmentId) {
     const plansSectionHtml = canViewMaintenance ? `
       <div class="detail-card detail-card-spaced">
         <div class="detail-nav-bar">
-          <h3>${icon('i-calendar')} Plannings de maintenance préventive (${eqPlans.length})</h3>
+          <h3>${icon('i-cal')} Plannings de maintenance préventive (${eqPlans.length})</h3>
           ${canManageMaintenance ? `
             <button type="button" class="btn sm" data-action="open-create-maintenance-plan" data-args="${jsArg(eq.id)}">
               ${icon('i-plus')} <span>Créer un planning</span>
@@ -6167,6 +6207,7 @@ async function openCreateEquipmentModal(preselected = {}) {
         </select>
       </div>
     </div>
+    ${criticalityField('medium')}
     <div class="form-group">
       <label for="eqParent">Équipement parent (hiérarchie)</label>
       <select id="eqParent" name="parent_id">
@@ -6209,6 +6250,19 @@ async function openCreateEquipmentModal(preselected = {}) {
   });
 }
 
+const CRITICALITY_LABELS = { low: 'Faible', medium: 'Moyenne', high: 'Haute', critical: 'Critique' };
+
+function criticalityField(value) {
+  return `
+    <div class="form-group">
+      <label for="eqCriticality">Criticité</label>
+      <select id="eqCriticality" name="criticality">
+        ${Object.entries(CRITICALITY_LABELS).map(([key, label]) => `<option value="${key}" ${key === (value || 'medium') ? 'selected' : ''}>${label}</option>`).join('')}
+      </select>
+    </div>
+  `;
+}
+
 async function handleCreateEquipmentSubmit(form) {
   const btn = document.getElementById('modalEquipmentFormSubmitBtn');
   const errBox = document.getElementById('modalEquipmentFormErrorBox');
@@ -6234,6 +6288,7 @@ async function handleCreateEquipmentSubmit(form) {
       code,
       name,
       status,
+      criticality: form.criticality.value,
       production_line_id,
       parent_id,
       manufacturer,
@@ -6280,7 +6335,20 @@ async function openEditEquipmentModal(equipmentId) {
       apiAllItems('/api/equipments', currentSiteId)
     ]);
     const lines = lRes && Array.isArray(lRes.items) ? lRes.items : [];
-    const candidateParents = (eRes && Array.isArray(eRes.items) ? eRes.items : []).filter(e => e.id !== eq.id);
+    // Ni l'équipement ni ses descendants : le serveur refuserait la boucle.
+    const siteEquipments = eRes && Array.isArray(eRes.items) ? eRes.items : [];
+    const excluded = new Set([eq.id]);
+    for (let added = true; added;) {
+      added = false;
+      for (const e of siteEquipments) {
+        const parentId = e.parent ? e.parent.id : e.parent_id;
+        if (!excluded.has(e.id) && excluded.has(parentId)) {
+          excluded.add(e.id);
+          added = true;
+        }
+      }
+    }
+    const candidateParents = siteEquipments.filter(e => !excluded.has(e.id));
 
     const fieldsHtml = `
       <div class="form-row">
@@ -6310,6 +6378,7 @@ async function openEditEquipmentModal(equipmentId) {
           </select>
         </div>
       </div>
+      ${criticalityField(eq.criticality)}
       <div class="form-group">
         <label for="eqParent">Équipement parent (hiérarchie)</label>
         <select id="eqParent" name="parent_id">
@@ -6385,6 +6454,7 @@ async function handleEditEquipmentSubmit(form) {
         code,
         name,
         status,
+        criticality: form.criticality.value,
         production_line_id,
         parent_id,
         manufacturer,
@@ -6475,7 +6545,6 @@ async function loadLocationsTree() {
   const container = document.getElementById('locationsContainer');
   if (!container) return;
 
-  state.locationsTreeLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement de l'arborescence des magasins…</p>`;
 
   try {
@@ -6490,11 +6559,9 @@ async function loadLocationsTree() {
     }
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des emplacements : ${esc(err.message)}</p>`;
-    state.locationsTreeLoading = false;
     return;
   }
 
-  state.locationsTreeLoading = false;
   renderLocationsTreeView();
 }
 
@@ -7446,13 +7513,13 @@ async function loadInterventionDetail(id) {
   const container = document.getElementById('interventionDetailContainer');
   if (!container) return;
 
-  state.currentInterventionLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des détails de l'intervention…</p>`;
 
   try {
     const inter = await fetchInterventionFull(id);
     state.currentInterventionDetail = inter;
     renderInterventionDetailView(inter);
+  if (window.ApexGmao) await window.ApexGmao.decorateIntervention(inter);
     loadAndRenderEntityDocuments('intervention', inter.id, 'interventionDocumentsContainer');
   } catch (err) {
     container.innerHTML = `
@@ -7462,7 +7529,6 @@ async function loadInterventionDetail(id) {
       </div>
     `;
   } finally {
-    state.currentInterventionLoading = false;
   }
 }
 
@@ -7514,7 +7580,9 @@ function renderInterventionDetailView(inter) {
 
   const quickActions = [];
 
-  if (canEdit && isOpen) {
+  const awaitingApproval = inter.approval === 'pending' && !isAdmin() && !isResponsable();
+
+  if (canEdit && isOpen && !awaitingApproval) {
     quickActions.push(`
       <button type="button" class="btn primary" data-action="take-intervention" data-args="${jsArg(inter.id)}">
         ${icon('i-wrench')} <span>Prendre en charge</span>
@@ -8083,7 +8151,7 @@ async function handleCreateInterventionSubmit(form) {
   btn.disabled = true;
   errBox.hidden = true;
 
-  if (!navigator.onLine && typeof ApexOffline !== 'undefined') {
+  if (isOffline() && typeof ApexOffline !== 'undefined') {
     try {
       const currentUserId = state.currentUser ? state.currentUser.id : null;
       const currentSiteId = (state.site && state.site.id) || (state.currentUser && state.currentUser.site_id) || null;
@@ -8144,7 +8212,7 @@ async function openEditInterventionModal(id) {
     <div class="form-row">
       <div class="form-group">
         <label for="editIntPriority">Priorité *</label>
-        <select id="editIntPriority" name="priority" ${navigator.onLine === false ? 'disabled' : ''} required>
+        <select id="editIntPriority" name="priority" ${isOffline() ? 'disabled' : ''} required>
           <option value="low" ${inter.priority === 'low' ? 'selected' : ''}>Basse</option>
           <option value="medium" ${inter.priority === 'medium' ? 'selected' : ''}>Moyenne</option>
           <option value="high" ${inter.priority === 'high' ? 'selected' : ''}>Haute</option>
@@ -8153,7 +8221,7 @@ async function openEditInterventionModal(id) {
       </div>
       <div class="form-group">
         <label for="editIntMachineState">État machine *</label>
-        <select id="editIntMachineState" name="machine_state" ${navigator.onLine === false ? 'disabled' : ''} required data-action="on-intervention-machine-state-change">
+        <select id="editIntMachineState" name="machine_state" ${isOffline() ? 'disabled' : ''} required data-action="on-intervention-machine-state-change">
           <option value="FONCTIONNEL" ${inter.machine_state === 'FONCTIONNEL' ? 'selected' : ''}>FONCTIONNEL</option>
           <option value="DEGRADE" ${inter.machine_state === 'DEGRADE' ? 'selected' : ''}>DEGRADE</option>
           <option value="ARRET" ${inter.machine_state === 'ARRET' ? 'selected' : ''}>ARRET (machine arrêtée)</option>
@@ -8166,13 +8234,13 @@ async function openEditInterventionModal(id) {
     </div>
     <div class="form-group">
       <label for="editIntTitle">Titre de l'intervention *</label>
-      <input type="text" id="editIntTitle" name="title" value="${esc(inter.title)}" ${navigator.onLine === false ? 'disabled' : ''} required />
+      <input type="text" id="editIntTitle" name="title" value="${esc(inter.title)}" ${isOffline() ? 'disabled' : ''} required />
     </div>
     <div class="form-group">
       <label for="editIntDesc">Description</label>
       <textarea id="editIntDesc" name="description" rows="3">${esc(inter.description || '')}</textarea>
     </div>
-    ${navigator.onLine === false ? `<div class="form-group"><label for="editIntReport">Compte rendu</label><textarea id="editIntReport" name="solution_report" rows="3">${esc(inter.solution_report || '')}</textarea></div>` : ''}
+    ${isOffline() ? `<div class="form-group"><label for="editIntReport">Compte rendu</label><textarea id="editIntReport" name="solution_report" rows="3">${esc(inter.solution_report || '')}</textarea></div>` : ''}
   `;
 
   openFormModal({
@@ -8202,7 +8270,7 @@ async function handleEditInterventionSubmit(form) {
   errBox.hidden = true;
 
   try {
-    if (navigator.onLine === false) {
+    if (isOffline()) {
       await ensureOfflineCacheOwner();
       if (!hasPermission('interventions.edit')) throw new Error('Modification non autorisée.');
       const item = await ApexOffline.getLocalIntervention(id);
@@ -8234,7 +8302,7 @@ async function handleEditInterventionSubmit(form) {
 }
 
 async function interventionProgress(path, options) {
-  if (navigator.onLine !== false) return api(path, options);
+  if (!isOffline()) return api(path, options);
   const match = path.match(/^\/api\/interventions\/([^/]+)\/(take|complete|technicians\/([^/]+)\/time)$/);
   if (!match) throw new Error('Action indisponible hors ligne.');
   await ensureOfflineCacheOwner();
@@ -8319,6 +8387,9 @@ async function openCompleteInterventionModal(id) {
       <textarea id="closeReport" name="solution_report" rows="4" required placeholder="Description détaillée du diagnostic, des réparations effectuées et de l'état final…"></textarea>
     </div>
 
+    ${window.ApexGmao ? window.ApexGmao.completionChecklist(inter) : ''}
+    ${window.ApexGmao ? await window.ApexGmao.diagnosisFields(inter) : ''}
+
     ${inter.equipment_id ? `
       <div class="form-group">
         <label for="closeFinalEquipStatus">Restitution de l'équipement (facultatif)</label>
@@ -8355,6 +8426,11 @@ async function handleCompleteInterventionSubmit(form) {
   errBox.hidden = true;
 
   try {
+    // Contrôle avant tout envoi : un refus ne doit pas laisser un temps déjà enregistré.
+    if (form.querySelector('[data-check-id][data-required="1"]:not(:checked)')) {
+      throw new Error('Cochez toutes les opérations obligatoires de la gamme avant de clôturer.');
+    }
+
     // Si un temps pour l'utilisateur courant a été saisi dans le formulaire
     if (form.my_duration_minutes && form.my_duration_minutes.value) {
       const minutes = parseInt(form.my_duration_minutes.value, 10);
@@ -8362,6 +8438,14 @@ async function handleCompleteInterventionSubmit(form) {
         throw new Error('La durée passée doit être un entier positif.');
       }
       // S'assurer qu'il est assigné et enregistrer le temps
+      const current = state.currentInterventionDetail;
+      const assigned = current && current.id === id && (current.technicians || []).some(t => t.user_id === state.currentUser.id);
+      if (!assigned && !isOffline()) {
+        await api(`/api/interventions/${encodeURIComponent(id)}/technicians`, {
+          method: 'POST',
+          body: { user_id: state.currentUser.id },
+        });
+      }
       await interventionProgress(`/api/interventions/${encodeURIComponent(id)}/technicians/${encodeURIComponent(state.currentUser.id)}/time`, {
         method: 'PUT',
         body: { duration_minutes: minutes },
@@ -8372,7 +8456,13 @@ async function handleCompleteInterventionSubmit(form) {
     const final_equipment_status = form.final_equipment_status ? form.final_equipment_status.value || null : null;
 
     const payload = { solution_report };
+    for (const key of ['symptom', 'cause', 'remedy', 'failure_cause_id']) {
+      const value = form[key] ? form[key].value.trim() : '';
+      if (value) payload[key] = value;
+    }
     if (final_equipment_status) payload.final_equipment_status = final_equipment_status;
+    const checklist = window.ApexGmao ? window.ApexGmao.readChecklist(form) : [];
+    if (checklist.length) payload.checklist = checklist;
 
     await interventionProgress(`/api/interventions/${encodeURIComponent(id)}/complete`, {
       method: 'POST',
@@ -8721,7 +8811,6 @@ async function loadPartDetail(id) {
   const container = document.getElementById('partDetailContainer');
   if (!container) return;
 
-  state.currentPartLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des détails de la pièce…</p>`;
 
   try {
@@ -8743,7 +8832,6 @@ async function loadPartDetail(id) {
       </div>
     `;
   } finally {
-    state.currentPartLoading = false;
   }
 }
 
@@ -9052,7 +9140,6 @@ async function loadPartsListView(reset = true) {
     container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement du catalogue des pièces…</p>`;
   }
 
-  state.partsLoading = true;
   try {
     const params = new URLSearchParams();
     if (state.selectedSiteId) params.set('site_id', state.selectedSiteId);
@@ -9081,7 +9168,6 @@ async function loadPartsListView(reset = true) {
       notify(err.message || 'Erreur lors du chargement de la suite.', 'error');
     }
   } finally {
-    state.partsLoading = false;
   }
 }
 
@@ -9204,7 +9290,6 @@ async function loadStockLevelsView() {
   if (!container) return;
 
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des niveaux de stock par emplacement…</p>`;
-  state.stockLevelsLoading = true;
 
   try {
     const params = new URLSearchParams();
@@ -9224,7 +9309,6 @@ async function loadStockLevelsView() {
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement du stock : ${esc(err.message)}</p>`;
   } finally {
-    state.stockLevelsLoading = false;
   }
 }
 
@@ -9332,7 +9416,6 @@ async function loadStockMovementsListView(reset = true) {
     container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des mouvements de stock…</p>`;
   }
 
-  state.stockMovementsLoading = true;
   try {
     const params = new URLSearchParams();
     if (state.selectedSiteId) params.set('site_id', state.selectedSiteId);
@@ -9358,7 +9441,6 @@ async function loadStockMovementsListView(reset = true) {
       notify(err.message || 'Erreur lors du chargement de la suite.', 'error');
     }
   } finally {
-    state.stockMovementsLoading = false;
   }
 }
 
@@ -9492,7 +9574,6 @@ async function loadStockAlertsView() {
   if (!container) return;
 
   container.innerHTML = `<p class="hint">${icon('i-clock')} Analyse des niveaux de stock et recherche des alertes…</p>`;
-  state.stockAlertsLoading = true;
 
   try {
     const params = new URLSearchParams();
@@ -9506,7 +9587,6 @@ async function loadStockAlertsView() {
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">Erreur lors de la détection des alertes : ${esc(err.message)}</p>`;
   } finally {
-    state.stockAlertsLoading = false;
   }
 }
 
@@ -11161,7 +11241,6 @@ async function loadMaintenanceSchedule() {
   const container = document.getElementById('scheduleContentContainer');
   if (!container) return;
 
-  state.maintenanceScheduleLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des échéances…</p>`;
 
   const range = state.maintenanceScheduleRange;
@@ -11202,7 +11281,6 @@ async function loadMaintenanceSchedule() {
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement de la vue planning : ${esc(err.message)}</p>`;
   } finally {
-    state.maintenanceScheduleLoading = false;
   }
 }
 
@@ -11529,7 +11607,6 @@ async function loadMaintenancePlanDetail(id) {
   const container = document.getElementById('planDetailContainer');
   if (!container) return;
 
-  state.currentPlanLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement du planning…</p>`;
 
   try {
@@ -11543,6 +11620,7 @@ async function loadMaintenancePlanDetail(id) {
     state.currentPlanOccurrencesNextCursor = occsRes ? occsRes.next_cursor : null;
 
     renderPlanDetailView(plan);
+  if (window.ApexGmao) await window.ApexGmao.decoratePlan(plan);
     loadAndRenderEntityDocuments('maintenance_plan', plan.id, 'planDocumentsContainer');
   } catch (err) {
     container.innerHTML = `
@@ -11552,7 +11630,6 @@ async function loadMaintenancePlanDetail(id) {
       </div>
     `;
   } finally {
-    state.currentPlanLoading = false;
   }
 }
 
@@ -13942,7 +14019,6 @@ async function loadSettingsStorage() {
   const container = document.getElementById('settingsTabContent');
   if (!container) return;
 
-  state.storageLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des stockages…</p>`;
 
   try {
@@ -13950,11 +14026,9 @@ async function loadSettingsStorage() {
     state.storageBackends = (Array.isArray(list) ? list : (list && Array.isArray(list.items) ? list.items : [])).map(adaptStorage);
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement des stockages : ${esc(err.message)}</p>`;
-    state.storageLoading = false;
     return;
   }
 
-  state.storageLoading = false;
   renderSettingsStorageView();
 }
 
@@ -14346,18 +14420,15 @@ async function loadSettingsDocuments() {
   const container = document.getElementById('settingsTabContent');
   if (!container) return;
 
-  state.documentSettingsLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des types de fichiers…</p>`;
 
   try {
     state.documentSettings = await api('/api/settings/documents');
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur : ${esc(err.message)}</p>`;
-    state.documentSettingsLoading = false;
     return;
   }
 
-  state.documentSettingsLoading = false;
   renderSettingsDocumentsView();
 }
 
@@ -14466,18 +14537,15 @@ async function loadSettingsLabels() {
   const container = document.getElementById('settingsTabContent');
   if (!container) return;
 
-  state.labelSettingsLoading = true;
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des paramètres d'étiquettes…</p>`;
 
   try {
     state.labelSettings = labelFromServer(await api('/api/settings/labels'));
   } catch (err) {
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur : ${esc(err.message)}</p>`;
-    state.labelSettingsLoading = false;
     return;
   }
 
-  state.labelSettingsLoading = false;
   renderSettingsLabelsView();
 }
 
@@ -14795,7 +14863,6 @@ async function loadSettingsGeneral() {
 
   try {
     const g = await api('/api/settings/general');
-    state.settingsGeneral = g;
 
     container.innerHTML = `
       <div class="card settings-card">
@@ -14821,7 +14888,7 @@ async function loadSettingsGeneral() {
 
           <div class="form-group">
             <label for="setPublicUrl">Adresse publique de l'IHM (URL de base)</label>
-            <input type="url" id="setPublicUrl" name="public_base_url" value="${esc(g.public_base_url || '')}" placeholder="https://gmao.usine.lan" ${!canEdit ? 'disabled' : ''} />
+            <input type="url" id="setPublicUrl" name="public_base_url" value="${esc(g.public_base_url || '')}" placeholder="https://gmao.usine.lan" ${!canEdit || !isAdmin() ? 'disabled' : ''} />
             <span class="form-help">Utilisée pour forger les liens cliquables dans les notifications e-mail et réinitialisations de mot de passe.</span>
           </div>
 
@@ -14855,7 +14922,6 @@ async function handleSettingsGeneralSubmit(form) {
       method: 'PUT',
       body: { app_name, app_subtitle, public_base_url },
     });
-    state.settingsGeneral = res;
     if (state.branding) {
       state.branding.app_name = res.app_name;
       state.branding.app_subtitle = res.app_subtitle;
@@ -14881,7 +14947,6 @@ async function loadSettingsSecurity() {
 
   try {
     const s = await api('/api/settings/security');
-    state.settingsSecurity = s;
 
     container.innerHTML = `
       <div class="card settings-card">
@@ -14935,7 +15000,6 @@ async function handleSettingsSecuritySubmit(form) {
       method: 'PUT',
       body: { session_timeout_min },
     });
-    state.settingsSecurity = res;
     notify('Délai de session enregistré avec succès.', 'success');
   } catch (err) {
     if (errorBox) {
@@ -14956,7 +15020,6 @@ async function loadSettingsStock() {
 
   try {
     const s = await api('/api/settings/stock');
-    state.settingsStock = s;
 
     container.innerHTML = `
       <div class="card settings-card">
@@ -15010,7 +15073,6 @@ async function handleSettingsStockSubmit(form) {
       method: 'PUT',
       body: { stock_alert_threshold },
     });
-    state.settingsStock = res;
     notify('Paramètres de stock enregistrés avec succès.', 'success');
   } catch (err) {
     if (errorBox) {
@@ -15026,7 +15088,8 @@ async function loadSettingsSmtp() {
   const container = document.getElementById('settingsTabContent');
   if (!container) return;
 
-  const canEdit = hasPermission('settings.edit');
+  // Réglage réservé à l’administrateur : il décide où partent les liens de réinitialisation.
+  const canEdit = hasPermission('settings.edit') && isAdmin();
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des paramètres SMTP et de la boîte d'envoi…</p>`;
 
   try {
@@ -15034,7 +15097,6 @@ async function loadSettingsSmtp() {
       api('/api/settings/smtp'),
       api('/api/settings/smtp/outbox?limit=50'),
     ]);
-    state.settingsSmtp = smtp;
     state.settingsOutbox = (outboxRes && Array.isArray(outboxRes.items)) ? outboxRes.items : [];
 
     const outboxRows = state.settingsOutbox.map(it => {
@@ -15181,7 +15243,6 @@ async function handleSettingsSmtpSubmit(form) {
       method: 'PUT',
       body: payload,
     });
-    state.settingsSmtp = res;
     notify('Configuration SMTP enregistrée avec succès.', 'success');
     await loadSettingsSmtp();
   } catch (err) {
@@ -15214,7 +15275,6 @@ async function loadSettingsAlerts() {
 
   try {
     const al = await api('/api/settings/alerts');
-    state.settingsAlerts = al;
 
     const roles = ['admin', 'responsable', 'technicien', 'production'];
     const events = [
@@ -15326,7 +15386,6 @@ async function handleSettingsAlertsSubmit(form) {
       method: 'PUT',
       body: { overdue_digest_hour, defaults },
     });
-    state.settingsAlerts = res;
     notify('Préférences d\'alertes enregistrées avec succès.', 'success');
   } catch (err) {
     if (errorBox) {
@@ -15347,7 +15406,6 @@ async function loadSettingsAudit() {
 
   try {
     const a = await api('/api/settings/audit');
-    state.settingsAudit = a;
 
     container.innerHTML = `
       <div class="card settings-card">
@@ -15401,7 +15459,6 @@ async function handleSettingsAuditSubmit(form) {
       method: 'PUT',
       body: { retention_days },
     });
-    state.settingsAudit = res;
     notify('Durée de conservation de l\'audit enregistrée avec succès.', 'success');
   } catch (err) {
     if (errorBox) {
@@ -15970,13 +16027,12 @@ async function loadSettingsIntegrations() {
   try {
     const [settings, keysRes, eventsRes] = await Promise.all([
       api('/api/integration/settings'),
-      api('/api/integration/keys?limit=50').catch(() => ({ items: [], next_cursor: null })),
+      apiAllItems('/api/integration/keys').catch(() => ({ items: [] })),
       api('/api/integration/events?limit=50').catch(() => ({ items: [], next_cursor: null })),
     ]);
 
     state.integrationSettings = settings;
-    state.integrationKeys = (keysRes && Array.isArray(keysRes.items)) ? keysRes.items : (Array.isArray(keysRes) ? keysRes : []);
-    state.integrationKeysNextCursor = keysRes ? keysRes.next_cursor : null;
+    state.integrationKeys = keysRes.items;
     state.integrationEvents = (eventsRes && Array.isArray(eventsRes.items)) ? eventsRes.items : (Array.isArray(eventsRes) ? eventsRes : []);
     state.integrationEventsNextCursor = eventsRes ? eventsRes.next_cursor : null;
 
@@ -16039,6 +16095,9 @@ function renderSettingsIntegrationsView() {
         <td>${statusBadgeHtml}</td>
         <td>
           ${canEdit && !isRevoked ? `
+            <button type="button" class="btn sm" data-action="open-edit-integration-key-modal" data-args="${jsArg(k.id)}" title="Modifier les portées de cette clé">
+              ${icon('i-edit')} <span>Portées</span>
+            </button>
             <button type="button" class="btn sm danger" data-action="revoke-integration-key" data-args="${jsArg(k.id)}" title="Révoquer cette clé">
               ${icon('i-ban')} <span>Révoquer</span>
             </button>
@@ -16345,6 +16404,84 @@ async function handleCreateIntegrationKeySubmit(form) {
   }
 }
 
+function openEditIntegrationKeyModal(keyId) {
+  const key = state.integrationKeys.find(k => k.id === keyId);
+  if (!key) return;
+  const checked = scope => (key.scopes.includes(scope) ? 'checked' : '');
+
+  openFormModal({
+    title: `Portées de la clé « ${key.label} »`,
+    formId: 'modalEditIntegrationKeyForm',
+    submitAction: 'edit-integration-key-submit',
+    submitArgs: key.id,
+    submitLabel: 'Enregistrer',
+    fieldsHtml: `
+      <div class="form-group">
+        <label>Portées autorisées *</label>
+        <div class="checkbox-grid">
+          <label class="checkbox-label">
+            <input type="checkbox" name="scope_counters" ${checked('counters')} />
+            <span>Compteurs (<span class="mono">counters</span>)</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="scope_status" ${checked('status')} />
+            <span>État des équipements (<span class="mono">status</span>)</span>
+          </label>
+        </div>
+      </div>
+    `,
+  });
+}
+
+async function handleEditIntegrationKeySubmit(form) {
+  const keyId = form.dataset.args ? JSON.parse(form.dataset.args) : null;
+  if (!keyId) return;
+
+  const btn = document.getElementById('modalEditIntegrationKeyFormSubmitBtn');
+  const errBox = document.getElementById('modalEditIntegrationKeyFormErrorBox');
+  const errText = document.getElementById('modalEditIntegrationKeyFormErrorBoxText');
+
+  const scopes = [];
+  if (form.scope_counters.checked) scopes.push('counters');
+  if (form.scope_status.checked) scopes.push('status');
+  if (!scopes.length) {
+    errText.textContent = 'Sélectionnez au moins une portée pour la clé.';
+    errBox.hidden = false;
+    return;
+  }
+
+  btn.disabled = true;
+  errBox.hidden = true;
+  try {
+    await api(`/api/integration/keys/${encodeURIComponent(keyId)}`, { method: 'PATCH', body: { scopes } });
+    closeModal();
+    notify('Portées de la clé enregistrées.', 'success');
+    await loadSettingsIntegrations();
+  } catch (err) {
+    errText.textContent = err.message || 'Impossible de modifier la clé.';
+    errBox.hidden = false;
+    btn.disabled = false;
+  }
+}
+
+function openEventErrorsModal(errors) {
+  const rows = errors.map(e => `
+    <tr>
+      <td class="mono">${esc(e.index + 1)}</td>
+      <td class="mono">${esc(e.counter_ref || e.equipment_ref || '—')}</td>
+      <td>${esc(e.message)}</td>
+    </tr>
+  `).join('');
+  openModal('Erreurs du lot', `
+    <div class="table-container">
+      <table class="data-table">
+        <thead><tr><th>Élément</th><th>Référence</th><th>Motif du rejet</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `, '<button type="button" class="btn" data-action="close-modal">Fermer</button>');
+}
+
 async function handleRevokeIntegrationKey(keyId) {
   const ok = await confirmDialog(
     'Révoquer la clé de service',
@@ -16435,7 +16572,6 @@ function showAppUpdateBanner(worker) {
 /** Gestion des événements de connectivité réseau. */
 function setupNetworkListeners() {
   window.addEventListener('online', async () => {
-    state.isOnline = true;
     updateNetworkBanner();
     notify('Connexion réseau rétablie.', 'success');
     await triggerSyncNow();
@@ -16443,7 +16579,6 @@ function setupNetworkListeners() {
   });
 
   window.addEventListener('offline', () => {
-    state.isOnline = false;
     updateNetworkBanner();
     notify('Vous êtes hors ligne. Les modifications seront enregistrées localement.', 'info');
   });
@@ -16454,7 +16589,7 @@ function updateNetworkBanner() {
   const banner = document.getElementById('globalBanner');
   if (!banner) return;
 
-  if (!navigator.onLine) {
+  if (isOffline()) {
     banner.className = 'global-banner banner-offline';
     banner.innerHTML = `
       <div class="banner-content">
@@ -16691,11 +16826,15 @@ async function renderSyncPageContent() {
           <div class="sync-conflict-box">
             ${icon('i-alert')} <span>${esc(c.error_message || 'Conflit de synchronisation')}</span>
           </div>
-        </div>
+          ${((c.conflict_data && c.conflict_data.missing) || []).length ? `<ul>${c.conflict_data.missing.map(m => `<li>${esc(m.label)}</li>`).join('')}</ul>` : ''}
+          ${c.body && c.body.solution_report ? `<div>Compte-rendu saisi : ${esc(c.body.solution_report)}</div>` : ''}        </div>
         <div class="cell-actions mt-2">
           <button type="button" class="btn sm danger" data-action="abandon-offline-op" data-args="${jsArg(c.id)}">
             ${icon('i-trash')} <span>Abandonner l'opération</span>
           </button>
+          ${c.type === 'complete_intervention' ? `<button type="button" class="btn sm primary" data-action="fix-offline-op" data-args="${jsArg(c.id)}">
+            ${icon('i-edit')} <span>Corriger et renvoyer</span>
+          </button>` : ''}
           <button type="button" class="btn sm" data-action="retry-offline-op" data-args="${jsArg(c.id)}">
             ${icon('i-refresh')} <span>Réessayer</span>
           </button>
@@ -16777,6 +16916,7 @@ function formatOpType(type) {
     case 'create_intervention': return 'Déclaration d\'intervention';
     case 'take_intervention': return 'Prise en charge';
     case 'record_time': return 'Saisie de temps';
+    case 'check_item': return 'Opération de gamme';
     case 'patch_intervention': return 'Compte rendu / modification';
     case 'complete_intervention': return 'Clôture de l\'intervention';
     default: return type || 'Opération';
@@ -16804,7 +16944,9 @@ async function triggerSyncNow() {
       state.site ? state.site.id : null
     );
 
-    if (report.stoppedReason === 'USER_MISMATCH') {
+    if (report.stoppedReason === 'INVALID_RESPONSE') {
+      notify('Réponse inattendue du réseau (portail d\'accès ?) : la file est conservée.', 'warn');
+    } else if (report.stoppedReason === 'USER_MISMATCH') {
       notify('Conflit d\'utilisateur : des opérations appartiennent à un autre compte.', 'error');
     } else if (report.sent > 0) {
       notify(`${report.sent} opération(s) synchronisée(s) avec succès.`, 'success');
@@ -16837,7 +16979,7 @@ async function handleAbandonOfflineOp(opId) {
   if (!ok) return;
 
   try {
-    await ApexOffline.removeOperation(opId);
+    await ApexOffline.abandonOperation(opId);
     notify('Opération retirée de la file.', 'success');
     await renderSyncPageContent();
   } catch (err) {
@@ -16847,26 +16989,107 @@ async function handleAbandonOfflineOp(opId) {
 
 async function handleRetryOfflineOp(opId) {
   try {
-    const all = await ApexOffline.getAllOperations();
-    const op = all.find(o => o.id === opId);
-    if (op) {
-      // Le serveur mémorise le refus sous la clé d'idempotence (l'identifiant de l'opération) :
-      // la nouvelle tentative repart donc sous un nouvel identifiant.
-      const { id: _ancien, ...copie } = op;
-      copie.status = 'pending';
-      copie.error_message = null;
-      copie.error_status = null;
-      await ApexOffline.removeOperation(opId);
-      await ApexOffline.enqueueOperation(copie);
-      notify('Opération remise en attente de synchronisation.', 'success');
-      await renderSyncPageContent();
-      triggerSyncNow();
+    const op = (await ApexOffline.getAllOperations()).find(o => o.id === opId);
+    if (!op) return;
+    const changes = {};
+    if (op.error_status === 412) {
+      const ok = await confirmDialog(
+        'Intervention modifiée sur le serveur',
+        'Elle a changé depuis votre saisie. Envoyer tout de même cette opération sur la version actuelle ?',
+        'Envoyer',
+        'danger'
+      );
+      if (!ok) return;
+      changes.if_unmodified_since = null;
     }
+    await ApexOffline.replaceOperation(opId, changes);
+    notify('Opération remise en attente de synchronisation.', 'success');
+    await renderSyncPageContent();
+    triggerSyncNow();
   } catch (err) {
     notify(`Erreur : ${err.message}`, 'error');
   }
 }
 
+/** Rouvre la saisie d'une clôture refusée, préremplie, pour la compléter et la renvoyer. */
+async function openFixOfflineModal(opId) {
+  try {
+    const op = (await ApexOffline.getAllOperations()).find(o => o.id === opId);
+    if (!op) return;
+    const id = op.depends_on;
+    const inter = await fetchInterventionFull(id);
+    state.currentInterventionDetail = inter;
+    const body = op.body || {};
+    const missing = (op.conflict_data && op.conflict_data.missing) || [];
+    const needsTime = missing.some(m => m.id === 'duration_minutes');
+    // La correction reprend la saisie refusée, pas l'état du serveur.
+    const typed = { ...inter };
+    for (const key of ['symptom', 'cause', 'remedy', 'failure_cause_id']) {
+      if (body[key]) typed[key] = body[key];
+    }
+    openFormModal({
+      title: `Corriger la clôture de « ${inter.code} »`,
+      formId: 'modalFixForm',
+      submitAction: 'fix-offline-submit',
+      submitArgs: op.id,
+      submitLabel: 'Renvoyer la clôture',
+      fieldsHtml: `
+        <div class="machine-state-alert">${icon('i-alert')}<span>${esc(op.error_message || 'Clôture refusée par le serveur')}</span></div>
+        <div class="form-group"><label for="fixMinutes">Votre temps passé (en minutes)${needsTime ? ' *' : ''}</label>
+          <input type="number" id="fixMinutes" name="my_duration_minutes" min="1" ${needsTime ? 'required' : ''} /></div>
+        <div class="form-group"><label for="fixReport">Compte-rendu technique de solution *</label>
+          <textarea id="fixReport" name="solution_report" rows="4" required>${esc(body.solution_report || '')}</textarea></div>
+        ${window.ApexGmao.completionChecklist(inter, body.checklist || [], missing)}
+        ${await window.ApexGmao.diagnosisFields(typed)}
+      `,
+    });
+  } catch (err) {
+    notify(`Erreur : ${err.message}`, 'error');
+  }
+}
+
+async function handleFixOfflineSubmit(form) {
+  const opId = form.dataset.args ? JSON.parse(form.dataset.args) : null;
+  if (!opId) return;
+  const btn = document.getElementById('modalFixFormSubmitBtn');
+  const errBox = document.getElementById('modalFixFormErrorBox');
+  const errText = document.getElementById('modalFixFormErrorBoxText');
+  btn.disabled = true;
+  errBox.hidden = true;
+  try {
+    const op = (await ApexOffline.getAllOperations()).find(o => o.id === opId);
+    if (!op) throw new Error('Cette opération n’est plus dans la file.');
+    if (form.querySelector('[data-check-id][data-required="1"]:not(:checked)')) {
+      throw new Error('Cochez toutes les opérations obligatoires de la gamme avant de renvoyer.');
+    }
+    const body = { ...(op.body || {}), solution_report: form.solution_report.value.trim() };
+    for (const key of ['symptom', 'cause', 'remedy', 'failure_cause_id']) {
+      if (form[key]) body[key] = form[key].value.trim() || null;
+    }
+    const checklist = window.ApexGmao.readChecklist(form);
+    if (checklist.length) body.checklist = checklist;
+    const before = [];
+    const minutes = parseInt(form.my_duration_minutes.value, 10);
+    if (minutes > 0) {
+      before.push({
+        type: 'record_time',
+        url: `/api/interventions/${op.depends_on}/technicians/${state.currentUser.id}/time`,
+        method: 'PUT',
+        body: { duration_minutes: minutes },
+      });
+    }
+    // La saisie vient d'être relue sur la version actuelle : la précondition d'origine tombe.
+    await ApexOffline.replaceOperation(opId, { body, if_unmodified_since: null }, before);
+    closeModal();
+    notify('Clôture corrigée, remise en attente de synchronisation.', 'success');
+    await renderSyncPageContent();
+    triggerSyncNow();
+  } catch (err) {
+    errText.textContent = err.message || 'Erreur lors de la correction.';
+    errBox.hidden = false;
+    btn.disabled = false;
+  }
+}
 /** Télécharge des opérations de la file au format JSON. */
 function downloadOutboxJson(ops) {
   const blob = new Blob([JSON.stringify(ops, null, 2)], { type: 'application/json' });
@@ -17257,6 +17480,7 @@ async function handleEditCounterExternalRefSubmit(form) {
 const HEALTH_PERIOD_MS = 30000;
 
 async function checkHealth() {
+  const wasDown = state.online === false || state.offlineSession === true;
   try {
     state.health = await api('/api/health');
     state.online = true;
@@ -17265,6 +17489,17 @@ async function checkHealth() {
   }
   state.checkedAt = new Date();
   renderServerState();
+  // Serveur de retour : la session est revérifiée, puis la file envoyée.
+  if (wasDown && state.online && state.currentUser) {
+    updateNetworkBanner();
+    // checkAuth envoie lui-même la file avant de reprendre un instantané.
+    if (state.offlineSession) {
+      await checkAuth();
+      return;
+    }
+    await triggerSyncNow();
+    await refreshOfflineSnapshot();
+  }
 }
 
 function renderServerState() {
@@ -17482,9 +17717,6 @@ function handleGlobalClick(e) {
     case 'open-create-intervention':
       openCreateInterventionModal();
       break;
-    case 'open-detail-intervention':
-      location.hash = `#/interventions/${args}`;
-      break;
     case 'open-edit-intervention':
       openEditInterventionModal(args);
       break;
@@ -17526,9 +17758,6 @@ function handleGlobalClick(e) {
       break;
     case 'open-create-part':
       openCreatePartModal();
-      break;
-    case 'open-detail-part':
-      location.hash = `#/pieces/${encodeURIComponent(args)}`;
       break;
     case 'open-edit-part':
       openEditPartModal(args);
@@ -17821,8 +18050,14 @@ function handleGlobalClick(e) {
     case 'open-create-integration-key-modal':
       openCreateIntegrationKeyModal();
       break;
+    case 'open-edit-integration-key-modal':
+      openEditIntegrationKeyModal(args);
+      break;
     case 'revoke-integration-key':
       handleRevokeIntegrationKey(args);
+      break;
+    case 'view-event-errors':
+      openEventErrorsModal(args);
       break;
     case 'copy-api-key':
       handleCopyApiKey(args);
@@ -17840,9 +18075,6 @@ function handleGlobalClick(e) {
     case 'close-qr-scanner':
       closeQrScannerModal();
       break;
-    case 'open-manual-equipment-code':
-      openManualEquipmentCodeModal();
-      break;
     case 'sync-now':
       triggerSyncNow();
       break;
@@ -17851,6 +18083,9 @@ function handleGlobalClick(e) {
       break;
     case 'retry-offline-op':
       handleRetryOfflineOp(args);
+      break;
+    case 'fix-offline-op':
+      openFixOfflineModal(args);
       break;
     case 'export-outbox-json':
       handleExportOutboxJson();
@@ -17950,6 +18185,9 @@ function handleGlobalSubmit(e) {
       break;
     case 'complete-intervention-submit':
       handleCompleteInterventionSubmit(form);
+      break;
+    case 'fix-offline-submit':
+      handleFixOfflineSubmit(form);
       break;
     case 'cancel-intervention-submit':
       handleCancelInterventionSubmit(form);
@@ -18083,6 +18321,9 @@ function handleGlobalSubmit(e) {
       break;
     case 'create-integration-key-submit':
       handleCreateIntegrationKeySubmit(form);
+      break;
+    case 'edit-integration-key-submit':
+      handleEditIntegrationKeySubmit(form);
       break;
     case 'edit-equipment-external-ref-submit':
       handleEditEquipmentExternalRefSubmit(form);

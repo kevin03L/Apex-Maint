@@ -2,6 +2,7 @@
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 use crate::{domain::password, Actor, MaintError, Permission, Role};
@@ -35,13 +36,15 @@ pub struct User {
     pub created_at: String,
     pub updated_at: String,
     pub locked: bool,
+    /// Taux horaire propre à l'utilisateur ; à défaut, le taux général s'applique.
+    pub hourly_rate_cents: Option<i64>,
     #[serde(skip_serializing)]
     pub password_hash: String,
     #[serde(skip_serializing)]
     pub locked_until: Option<String>,
 }
 
-pub(crate) const USER_COLUMNS: &str = "id,site_id,username,email,display_name,role,must_change_password,active,last_login_at,created_at,updated_at,password_hash,locked_until,COALESCE(locked_until > strftime('%Y-%m-%dT%H:%M:%fZ','now'),0) AS locked";
+pub(crate) const USER_COLUMNS: &str = "id,site_id,username,email,display_name,role,must_change_password,active,last_login_at,created_at,updated_at,password_hash,locked_until,hourly_rate_cents,COALESCE(locked_until > strftime('%Y-%m-%dT%H:%M:%fZ','now'),0) AS locked";
 
 pub fn require_admin(actor: &Actor) -> Result<(), MaintError> {
     if actor.is_admin() {
@@ -58,7 +61,7 @@ pub async fn sites(pool: &SqlitePool, actor: &Actor) -> Result<Vec<Site>, MaintE
 
 pub async fn users(pool: &SqlitePool, actor: &Actor) -> Result<Vec<User>, MaintError> {
     actor.require_permission(Permission::UsersView)?;
-    Ok(sqlx::query_as(&format!("SELECT {USER_COLUMNS} FROM users WHERE deleted_at IS NULL AND (? OR site_id=?) ORDER BY username COLLATE NOCASE"))
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT {USER_COLUMNS} FROM users WHERE deleted_at IS NULL AND (? OR site_id=?) ORDER BY username COLLATE NOCASE")))
         .bind(actor.is_admin()).bind(&actor.site_id).fetch_all(pool).await?)
 }
 
@@ -76,9 +79,9 @@ pub(crate) async fn scoped_user(
     actor: &Actor,
     user_id: &str,
 ) -> Result<User, MaintError> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {USER_COLUMNS} FROM users WHERE id=? AND deleted_at IS NULL AND (? OR site_id=?)"
-    ))
+    )))
     .bind(user_id)
     .bind(actor.is_admin())
     .bind(&actor.site_id)
@@ -110,6 +113,24 @@ pub async fn audit(
         .bind(event.action).bind(event.entity).bind(event.entity_id)
         .bind(event.before.map(|v| v.to_string())).bind(event.after.map(|v| v.to_string())).bind(event.ip).bind(now())
         .execute(conn).await?;
+    Ok(())
+}
+
+/// Insère un site dans la transaction de l'appelant, qui a déjà vérifié les droits et le nom
+/// et se charge de l'audit.
+pub(crate) async fn insert_site(
+    conn: &mut SqliteConnection,
+    id: &str,
+    name: &str,
+    now: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO sites(id,name,created_at,updated_at) VALUES(?,?,?,?)")
+        .bind(id)
+        .bind(name)
+        .bind(now)
+        .bind(now)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
@@ -166,13 +187,8 @@ pub async fn save_site(
             .execute(&mut *tx)
             .await?;
     } else {
-        sqlx::query("INSERT INTO sites(id,name,created_at,updated_at) VALUES(?,?,?,?)")
-            .bind(&sid)
-            .bind(name)
-            .bind(now())
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+        // Le nom est présent : il a été validé plus haut hors suppression.
+        insert_site(&mut tx, &sid, name.unwrap_or_default(), &now()).await?;
     }
     let after = if delete {
         Value::Null
@@ -225,7 +241,7 @@ fn enabled() -> bool {
 }
 
 /// Identifiant de connexion : 3 à 32 caractères parmi lettres ASCII, chiffres, `_`, `.` et `-`.
-fn username(value: &str) -> Result<(), MaintError> {
+pub(crate) fn username(value: &str) -> Result<(), MaintError> {
     let value = value.trim();
     let valid = (3..=32).contains(&value.len())
         && value
@@ -252,7 +268,7 @@ fn text(value: &str) -> Result<(), MaintError> {
     }
 }
 
-async fn check_assignment(
+pub(crate) async fn check_assignment(
     conn: &mut SqliteConnection,
     actor: &Actor,
     role: Role,
@@ -361,6 +377,7 @@ pub async fn update_user(
             "site_id",
             "active",
             "email",
+            "hourly_rate_cents",
         ]
         .contains(&k.as_str())
     }) {
@@ -385,6 +402,7 @@ pub async fn update_user(
         role: Role,
         site_id: Option<String>,
         active: bool,
+        hourly_rate_cents: Option<i64>,
     }
     let edit: Edit = serde_json::from_value(next)
         .map_err(|_| MaintError::BadRequest("Champs utilisateur invalides".into()))?;
@@ -393,6 +411,12 @@ pub async fn update_user(
     }
     username(&edit.username)?;
     text(&edit.display_name)?;
+    if edit
+        .hourly_rate_cents
+        .is_some_and(|v| !(0..=100_000_000).contains(&v))
+    {
+        return Err(MaintError::BadRequest("Taux horaire invalide".into()));
+    }
     if !actor.is_admin() {
         check_assignment(&mut tx, actor, edit.role, edit.site_id.as_deref()).await?;
     }
@@ -419,8 +443,8 @@ pub async fn update_user(
     if actor.is_admin() {
         check_assignment(&mut tx, actor, edit.role, edit.site_id.as_deref()).await?;
     }
-    sqlx::query("UPDATE users SET email=?,username=?,display_name=?,role=?,site_id=?,active=?,deleted_at=?,updated_at=? WHERE id=? AND (? OR site_id=?)")
-        .bind(&edit.email).bind(edit.username.trim()).bind(edit.display_name.trim()).bind(edit.role.as_str()).bind(&edit.site_id).bind(edit.active)
+    sqlx::query("UPDATE users SET email=?,username=?,display_name=?,role=?,site_id=?,active=?,hourly_rate_cents=?,deleted_at=?,updated_at=? WHERE id=? AND (? OR site_id=?)")
+        .bind(&edit.email).bind(edit.username.trim()).bind(edit.display_name.trim()).bind(edit.role.as_str()).bind(&edit.site_id).bind(edit.active).bind(edit.hourly_rate_cents)
         .bind(if delete {Some(now())} else {None}).bind(now()).bind(uid).bind(actor.is_admin()).bind(&actor.site_id).execute(&mut *tx).await?;
     if delete || !edit.active || edit.role.as_str() != before.role || edit.site_id != before.site_id
     {
@@ -436,6 +460,7 @@ pub async fn update_user(
     after.role = edit.role.to_string();
     after.site_id = edit.site_id;
     after.active = edit.active;
+    after.hourly_rate_cents = edit.hourly_rate_cents;
     after.updated_at = now();
     audit(
         &mut tx,

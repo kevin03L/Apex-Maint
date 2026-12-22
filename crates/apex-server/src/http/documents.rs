@@ -31,6 +31,7 @@ pub fn routes() -> Router<AppState> {
             get(list).post(create).layer(DefaultBodyLimit::disable()),
         )
         .route("/documents/search", get(search))
+        .route("/documents/limits", get(limits))
         .route(
             "/documents/:id",
             get(get_document).patch(update).delete(delete),
@@ -100,6 +101,21 @@ pub async fn upload_limit(
         return next.run(req).await;
     }
     next.run(req).await
+}
+
+/// Plafond effectif d'un envoi (`GET /api/documents/limits`), pour les clients qui contrôlent la
+/// taille avant d'envoyer : les réglages complets restent réservés à `settings.view`.
+async fn limits(
+    State(s): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Result<Json<Value>> {
+    session
+        .actor
+        .require_permission(Permission::DocumentsCreate)?;
+    let settings = documents::settings_internal(&s.pool, &session.actor).await?;
+    Ok(Json(
+        json!({"max_size_mb": settings.max_size_mb.min(s.files_max_size_mb)}),
+    ))
 }
 
 #[derive(Deserialize)]

@@ -7,6 +7,7 @@
 //! - Le suivi des états (en retard, bientôt, à jour, suspendu) et la vue planning projetée.
 
 use crate::domain::site::{resolve_site_id_for_create, resolve_site_id_for_query, SitePolicy};
+use sqlx::AssertSqlSafe;
 use std::fmt;
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
@@ -1514,7 +1515,10 @@ pub async fn get_plan(
     let query = format!(
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ? AND p.deleted_at IS NULL"
     );
-    let row: Option<RawPlanRow> = sqlx::query_as(&query).bind(id).fetch_optional(pool).await?;
+    let row: Option<RawPlanRow> = sqlx::query_as(AssertSqlSafe(query.as_str()))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
 
     let r = row.ok_or_else(|| MaintError::NotFound("Planning de maintenance".into()))?;
 
@@ -1765,7 +1769,7 @@ pub async fn create_plan(
     .await?;
 
     let plan_query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ?");
-    let raw: RawPlanRow = sqlx::query_as(&plan_query)
+    let raw: RawPlanRow = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(&plan_id)
         .fetch_one(&mut *tx)
         .await?;
@@ -1809,7 +1813,7 @@ pub async fn update_plan(
     let plan_query = format!(
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ? AND p.deleted_at IS NULL"
     );
-    let current: Option<RawPlanRow> = sqlx::query_as(&plan_query)
+    let current: Option<RawPlanRow> = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -2091,7 +2095,7 @@ pub async fn update_plan(
     .execute(&mut *tx)
     .await?;
 
-    let updated_raw: RawPlanRow = sqlx::query_as(&plan_query)
+    let updated_raw: RawPlanRow = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
@@ -2193,7 +2197,7 @@ pub async fn generate_plan_occurrence(
     let plan_query = format!(
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ? AND p.deleted_at IS NULL"
     );
-    let current: Option<RawPlanRow> = sqlx::query_as(&plan_query)
+    let current: Option<RawPlanRow> = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -2228,7 +2232,7 @@ async fn do_generate_in_tx(
     let fresh;
     let plan = if generation_mode == "auto" {
         let query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ? AND p.site_id = ? AND p.deleted_at IS NULL AND p.active = 1 AND p.auto_generate = 1");
-        fresh = sqlx::query_as::<_, RawPlanRow>(&query)
+        fresh = sqlx::query_as::<_, RawPlanRow>(AssertSqlSafe(query.as_str()))
             .bind(&plan.id)
             .bind(&plan.site_id)
             .fetch_optional(&mut *tx)
@@ -2473,7 +2477,7 @@ pub async fn skip_plan_occurrence(
     let plan_query = format!(
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ? AND p.deleted_at IS NULL"
     );
-    let current: Option<RawPlanRow> = sqlx::query_as(&plan_query)
+    let current: Option<RawPlanRow> = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -2521,7 +2525,7 @@ pub async fn skip_plan_occurrence(
     // Avancement de l'échéance
     advance_plan_schedule(&mut tx, &plan, ip).await?;
 
-    let updated_raw: RawPlanRow = sqlx::query_as(&plan_query)
+    let updated_raw: RawPlanRow = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
@@ -2655,7 +2659,7 @@ pub async fn on_intervention_completed(
 
         // Lecture du planning pour avancement
         let plan_query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ?");
-        let plan: RawPlanRow = sqlx::query_as(&plan_query)
+        let plan: RawPlanRow = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
             .bind(&plan_id)
             .fetch_one(&mut *conn)
             .await?;
@@ -2693,7 +2697,7 @@ pub async fn on_intervention_cancelled(
         .await?;
 
         let plan_query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id = ?");
-        let plan: RawPlanRow = sqlx::query_as(&plan_query)
+        let plan: RawPlanRow = sqlx::query_as(AssertSqlSafe(plan_query.as_str()))
             .bind(&plan_id)
             .fetch_one(&mut *conn)
             .await?;
@@ -3030,7 +3034,10 @@ pub async fn process_auto_generation(pool: &SqlitePool) {
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.deleted_at IS NULL AND p.active = 1 AND p.auto_generate = 1"
     );
 
-    let plans: Vec<RawPlanRow> = match sqlx::query_as(&query).fetch_all(pool).await {
+    let plans: Vec<RawPlanRow> = match sqlx::query_as(AssertSqlSafe(query.as_str()))
+        .fetch_all(pool)
+        .await
+    {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(
@@ -3110,7 +3117,7 @@ pub async fn process_auto_generation_for_counter(pool: &SqlitePool, counter_id: 
         "SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.counter_id = ? AND p.deleted_at IS NULL AND p.active = 1 AND p.auto_generate = 1"
     );
 
-    let plans: Vec<RawPlanRow> = match sqlx::query_as(&query)
+    let plans: Vec<RawPlanRow> = match sqlx::query_as(AssertSqlSafe(query.as_str()))
         .bind(counter_id)
         .fetch_all(pool)
         .await
@@ -3148,7 +3155,7 @@ pub(crate) async fn generate_counter_in_tx(
 ) -> Result<u64, MaintError> {
     actor.require_permission(Permission::MaintenanceManage)?;
     let query=format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.counter_id=? AND (? OR p.site_id=?) AND p.deleted_at IS NULL AND p.active=1 AND p.auto_generate=1");
-    let plans: Vec<RawPlanRow> = sqlx::query_as(&query)
+    let plans: Vec<RawPlanRow> = sqlx::query_as(AssertSqlSafe(query.as_str()))
         .bind(counter_id)
         .bind(actor.is_admin())
         .bind(&actor.site_id)
@@ -3246,7 +3253,7 @@ mod tests {
                 for limit in [1, 25, 100] {
                     // Ancien calcul : chargement intégral, état Rust, puis pagination.
                     let query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.deleted_at IS NULL AND (? OR p.site_id=?) ORDER BY p.created_at DESC,p.id DESC");
-                    let all: Vec<RawPlanRow> = sqlx::query_as(&query)
+                    let all: Vec<RawPlanRow> = sqlx::query_as(AssertSqlSafe(query.as_str()))
                         .bind(actor.is_admin())
                         .bind(&actor.site_id)
                         .fetch_all(&pool)
@@ -3316,7 +3323,7 @@ mod tests {
             .await
             .unwrap();
         let query = format!("SELECT {PLAN_SELECT_FIELDS} {PLAN_FROM_JOINS} WHERE p.id=?");
-        let stale: RawPlanRow = sqlx::query_as(&query)
+        let stale: RawPlanRow = sqlx::query_as(AssertSqlSafe(query.as_str()))
             .bind(&plan.id)
             .fetch_one(&pool)
             .await
@@ -3328,11 +3335,13 @@ mod tests {
             "next_due_date='2099-01-01'",
         ] {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            sqlx::query(&format!("UPDATE maintenance_plans SET {change} WHERE id=?"))
-                .bind(&plan.id)
-                .execute(&mut *tx)
-                .await
-                .unwrap();
+            sqlx::query(AssertSqlSafe(format!(
+                "UPDATE maintenance_plans SET {change} WHERE id=?"
+            )))
+            .bind(&plan.id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
             assert!(matches!(
                 do_generate_in_tx(&mut tx, &stale, &actor, "auto", None).await,
                 Err(MaintError::Conflict(_))

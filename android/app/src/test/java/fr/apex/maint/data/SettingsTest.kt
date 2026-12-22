@@ -1,6 +1,8 @@
 package fr.apex.maint.data
 
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.*
@@ -10,9 +12,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 
 class SettingsTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    // Le stockage fichier par défaut renomme avec File.renameTo, qui échoue sous Windows quand la
+    // cible existe : les tests JVM passent par le stockage Okio, au renommage atomique partout.
+    private fun store(scope: CoroutineScope, file: File) = PreferenceDataStoreFactory.create(
+        storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) { file.toOkioPath() }, scope = scope)
 
     @Test fun `valeur absente ou inconnue choisit sombre`() {
         assertEquals(ThemeChoice.DARK, ThemeChoice.fromStored(null))
@@ -32,8 +41,7 @@ class SettingsTest {
     @Test fun `datastore publie les trois choix sans effacer le serveur`() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val store = PreferenceDataStoreFactory.create(scope = scope,
-                produceFile = { File(temporary.root, "choix.preferences_pb") })
+            val store = store(scope, File(temporary.root, "choix.preferences_pb"))
             val settings = Settings(store)
             val url = stringPreferencesKey("url")
             store.edit { it[url] = "https://atelier.test:8443/" }
@@ -51,12 +59,11 @@ class SettingsTest {
         ThemeChoice.entries.forEach { choice ->
             val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
-                Settings(PreferenceDataStoreFactory.create(scope = writer, produceFile = { file })).saveTheme(choice)
+                Settings(store(writer, file)).saveTheme(choice)
             } finally { writer.coroutineContext[Job]!!.cancelAndJoin() }
             val reader = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
-                assertEquals(choice, Settings(PreferenceDataStoreFactory.create(scope = reader,
-                    produceFile = { file })).theme.first())
+                assertEquals(choice, Settings(store(reader, file)).theme.first())
             } finally { reader.coroutineContext[Job]!!.cancelAndJoin() }
         }
     }

@@ -27,15 +27,24 @@ infer.workspace = true
 qrcode.workspace = true
 zip.workspace = true
 bytes.workspace = true
+reqwest.workspace = true
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 base64 = "0.23.1"
 subtle = "2.6.1"
-lettre = { version = "0.11.23", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder", "hostname"] }
+# Certificats vérifiés par le magasin du système (autorités d'entreprise comprises).
+lettre = { version = "0.11.26", default-features = false, features = ["tokio1-rustls", "ring", "rustls-platform-verifier", "smtp-transport", "builder", "hostname"] }
 rust_xlsxwriter = "0.100.0"
-genpdf = "0.2.0"
-url = "=2.5.8"
+# Génération des PDF d'export (écriture seule : aucun PDF n'est lu)
+pdf-writer = "0.16.0"
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+subsetter = { version = "0.2.6", default-features = false }
+flate2 = "1.1.9"
+url = "=2.5.9"
+# Lecture des fichiers d'import (XLSX/XLS)
+calamine = { version = "0.40.0", features = ["chrono"] }
 
 [dev-dependencies]
-calamine = "0.36.1"
+# Relecture indépendante des PDF produits (analyse, extraction du texte et rendu), en test seulement.
+hayro = "0.10.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

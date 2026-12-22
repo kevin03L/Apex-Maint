@@ -102,6 +102,9 @@ Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\static\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\docs\INSTALLATION.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#SourceDir}\docs\ADMINISTRATION.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#SourceDir}\docs\IMPORT-ET-IA.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#SourceDir}\docs\MISE-EN-PRODUCTION.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#SourceDir}\docs\demo\donnees-demo.json"; DestDir: "{app}\docs\demo"; Flags: ignoreversion
 
 Source: "{#SourceDir}\crates\apex-core\assets\fonts\LICENSE-LiberationSans.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 

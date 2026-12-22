@@ -115,18 +115,34 @@ pub async fn snapshot(
     // Une transaction de lecture fixe la photographie commune à toutes les collections.
     let mut tx = pool.begin().await?;
     let mut result = json!({"generated_at":generated,"full":since.is_none()});
+    // Chaque collection suit le droit de consultation correspondant ; les noms des intervenants
+    // restent nécessaires à l'affichage.
+    let allowed = |name: &str| match name {
+        "equipments" | "counters" => actor.require_permission(Permission::EquipmentsView).is_ok(),
+        "production_lines" | "zones" => actor
+            .require_permission(Permission::ProductionLinesView)
+            .is_ok(),
+        "parts" => {
+            actor.require_permission(Permission::PartsView).is_ok()
+                || actor.require_permission(Permission::StockView).is_ok()
+        }
+        _ => true,
+    };
     for (name, select) in [
-        ("equipments", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',name,'status',status,'production_line_id',production_line_id,'parent_id',parent_id,'updated_at',updated_at,'deleted_at',deleted_at) FROM equipments WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
-        ("production_lines", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',name,'updated_at',updated_at,'deleted_at',deleted_at) FROM production_lines WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
+        ("equipments", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',name,'status',status,'criticality',criticality,'production_line_id',production_line_id,'parent_id',parent_id,'updated_at',updated_at,'deleted_at',deleted_at) FROM equipments WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
+        ("production_lines", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',name,'zone_id',zone_id,'updated_at',updated_at,'deleted_at',deleted_at) FROM production_lines WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
+        ("zones", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',name,'updated_at',updated_at,'deleted_at',deleted_at) FROM zones WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
+        ("failure_causes", "SELECT json_object('id',id,'site_id',site_id,'code',code,'name',label,'updated_at',updated_at,'deleted_at',deleted_at) FROM failure_causes WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
         ("counters", "SELECT json_object('id',id,'site_id',site_id,'equipment_id',equipment_id,'name',name,'unit',unit,'current_value',current_value,'active',json(CASE active WHEN 1 THEN 'true' ELSE 'false' END),'updated_at',updated_at,'deleted_at',deleted_at) FROM equipment_counters WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL) OR updated_at>=?)"),
         ("parts", "SELECT json_object('id',p.id,'site_id',p.site_id,'reference',p.reference,'name',p.name,'available',COALESCE((SELECT sum(quantity) FROM stock s WHERE s.part_id=p.id),0)-COALESCE((SELECT sum(quantity) FROM stock_reservations r WHERE r.part_id=p.id AND r.status='prepared'),0),'updated_at',p.updated_at,'deleted_at',p.deleted_at) FROM parts p WHERE (? OR p.site_id=?) AND ((? IS NULL AND p.deleted_at IS NULL) OR p.updated_at>=? OR EXISTS(SELECT 1 FROM stock s WHERE s.part_id=p.id AND s.updated_at>=?4) OR EXISTS(SELECT 1 FROM stock_reservations r WHERE r.part_id=p.id AND r.updated_at>=?4))"),
         ("users", "SELECT json_object('id',id,'display_name',display_name,'updated_at',updated_at,'deleted_at',CASE WHEN active=0 THEN updated_at ELSE deleted_at END) FROM users WHERE (? OR site_id=?) AND ((? IS NULL AND deleted_at IS NULL AND active=1) OR updated_at>=?)"),
     ] {
         let rows: Vec<String> = sqlx::query_scalar(select).bind(actor.is_admin()).bind(&actor.site_id).bind(&since).bind(&since).fetch_all(&mut *tx).await?;
+        let rows = if allowed(name) { rows } else { Vec::new() };
         result[name] = Value::Array(rows.into_iter().map(|s| serde_json::from_str(&s).map_err(|e| MaintError::Internal(e.to_string()))).collect::<Result<_,_>>()?);
     }
-    let rows: Vec<String> = sqlx::query_scalar("SELECT json_object('id',i.id,'site_id',i.site_id,'code',i.code,'title',i.title,'description',i.description,'type',i.type,'priority',i.priority,'status',i.status,'machine_state',i.machine_state,'equipment_id',i.equipment_id,'reported_at',i.reported_at,'started_at',i.started_at,'completed_at',i.completed_at,'solution_report',i.solution_report,'duration_minutes',i.duration_minutes,'updated_at',i.updated_at,'deleted_at',i.deleted_at) FROM interventions i WHERE (? OR i.site_id=?) AND (? OR EXISTS(SELECT 1 FROM intervention_technicians t WHERE t.intervention_id=i.id AND t.user_id=?)) AND ((? IS NULL AND i.deleted_at IS NULL AND (i.status IN ('open','in_progress') OR i.updated_at>=?)) OR i.updated_at>=?)")
-        .bind(actor.is_admin()).bind(&actor.site_id).bind(actor.is_admin()).bind(&actor.user_id).bind(&since).bind((Utc::now()-Duration::days(7)).to_rfc3339()).bind(&since).fetch_all(&mut *tx).await?;
+    let rows: Vec<String> = sqlx::query_scalar("SELECT json_object('id',i.id,'site_id',i.site_id,'code',i.code,'title',i.title,'description',i.description,'type',i.type,'priority',i.priority,'status',i.status,'machine_state',i.machine_state,'equipment_id',i.equipment_id,'reported_at',i.reported_at,'started_at',i.started_at,'completed_at',i.completed_at,'solution_report',i.solution_report,'duration_minutes',i.duration_minutes,'approval',i.approval,'planned_start',i.planned_start,'planned_minutes',i.planned_minutes,'symptom',i.symptom,'cause',i.cause,'remedy',i.remedy,'failure_cause_id',i.failure_cause_id,'checklist',json((SELECT json_group_array(json_object('id',c.id,'position',c.position,'label',c.label,'required',json(CASE c.required WHEN 1 THEN 'true' ELSE 'false' END),'done_at',c.done_at,'note',c.note)) FROM (SELECT * FROM intervention_checklist WHERE intervention_id=i.id AND deleted_at IS NULL ORDER BY position,id) c)),'updated_at',i.updated_at,'deleted_at',i.deleted_at) FROM interventions i WHERE (? OR i.site_id=?) AND (? OR EXISTS(SELECT 1 FROM intervention_technicians t WHERE t.intervention_id=i.id AND t.user_id=?)) AND ((? IS NULL AND i.deleted_at IS NULL AND (i.status IN ('open','in_progress') OR i.updated_at>=?)) OR i.updated_at>=? OR EXISTS(SELECT 1 FROM intervention_checklist c WHERE c.intervention_id=i.id AND c.updated_at>=?))")
+        .bind(actor.is_admin()).bind(&actor.site_id).bind(actor.is_admin()).bind(&actor.user_id).bind(&since).bind((Utc::now()-Duration::days(7)).to_rfc3339()).bind(&since).bind(&since).fetch_all(&mut *tx).await?;
     result["interventions"] = Value::Array(
         rows.into_iter()
             .map(|s| serde_json::from_str(&s).map_err(|e| MaintError::Internal(e.to_string())))

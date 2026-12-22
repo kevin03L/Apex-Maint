@@ -8,6 +8,7 @@ use crate::domain::site::{resolve_site_id_for_create, resolve_site_id_for_query,
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::AssertSqlSafe;
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::{
@@ -75,6 +76,8 @@ pub struct ProductionLine {
     pub code: String,
     pub name: String,
     pub description: Option<String>,
+    pub zone_id: Option<String>,
+    pub zone_name: Option<String>,
     pub equipment_count: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -83,6 +86,7 @@ pub struct ProductionLine {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CreateProductionLine {
     pub site_id: Option<String>,
+    pub zone_id: Option<String>,
     pub code: String,
     pub name: String,
     pub description: Option<String>,
@@ -91,6 +95,8 @@ pub struct CreateProductionLine {
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct UpdateProductionLine {
     pub code: Option<String>,
+    #[serde(default)]
+    pub zone_id: PatchField<String>,
     pub name: Option<String>,
     #[serde(default)]
     pub description: PatchField<String>,
@@ -102,6 +108,24 @@ pub struct ProductionLineFilter {
     pub site_id: Option<String>,
     pub cursor: Option<Cursor>,
     pub limit: u32,
+}
+
+/// Vérifie qu'une zone appartient au site et renvoie son nom.
+async fn zone_name(
+    conn: &mut SqliteConnection,
+    site_id: &str,
+    zone_id: Option<&str>,
+) -> Result<Option<String>, MaintError> {
+    let Some(zone_id) = zone_id else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT name FROM zones WHERE id = ? AND site_id = ? AND deleted_at IS NULL")
+        .bind(zone_id)
+        .bind(site_id)
+        .fetch_optional(conn)
+        .await?
+        .map(Some)
+        .ok_or_else(|| MaintError::BadRequest("Zone introuvable sur ce site".into()))
 }
 
 pub async fn list_production_lines(
@@ -122,6 +146,8 @@ pub async fn list_production_lines(
             pl.code, 
             pl.name, 
             pl.description, 
+            pl.zone_id,
+            (SELECT z.name FROM zones z WHERE z.id = pl.zone_id AND z.deleted_at IS NULL) AS zone_name,
             pl.created_at, 
             pl.updated_at,
             (SELECT count(*) FROM equipments e WHERE e.site_id = pl.site_id AND e.production_line_id = pl.id AND e.deleted_at IS NULL) AS equipment_count
@@ -199,6 +225,8 @@ async fn scoped_production_line(
             pl.code, 
             pl.name, 
             pl.description, 
+            pl.zone_id,
+            (SELECT z.name FROM zones z WHERE z.id = pl.zone_id AND z.deleted_at IS NULL) AS zone_name,
             pl.created_at, 
             pl.updated_at,
             (SELECT count(*) FROM equipments e WHERE e.site_id = pl.site_id AND e.production_line_id = pl.id AND e.deleted_at IS NULL) AS equipment_count
@@ -229,6 +257,8 @@ pub async fn create_production_line(
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     ensure_site_exists(&mut tx, &site_id).await?;
+    let zone_id = clean_opt_id(input.zone_id);
+    let zone_name = zone_name(&mut tx, &site_id, zone_id.as_deref()).await?;
 
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM production_lines WHERE site_id = ? AND code = ? COLLATE NOCASE AND deleted_at IS NULL",
@@ -249,8 +279,8 @@ pub async fn create_production_line(
 
     sqlx::query(
         r#"
-        INSERT INTO production_lines (id, site_id, code, name, description, created_at, updated_at, deleted_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+        INSERT INTO production_lines (id, site_id, code, name, description, zone_id, created_at, updated_at, deleted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
         "#,
     )
     .bind(&line_id)
@@ -258,6 +288,7 @@ pub async fn create_production_line(
     .bind(&code)
     .bind(&name)
     .bind(&description)
+    .bind(&zone_id)
     .bind(&now)
     .bind(&now)
     .execute(&mut *tx)
@@ -269,6 +300,8 @@ pub async fn create_production_line(
         code,
         name,
         description,
+        zone_id,
+        zone_name,
         equipment_count: 0,
         created_at: now.clone(),
         updated_at: now,
@@ -342,18 +375,27 @@ pub async fn update_production_line(
         }
     }
 
+    let effective_zone_id = match input.zone_id {
+        PatchField::Absent => current.zone_id.clone(),
+        PatchField::Null => None,
+        PatchField::Value(z) => clean_opt_id(Some(z)),
+    };
+    let effective_zone_name =
+        zone_name(&mut tx, &current.site_id, effective_zone_id.as_deref()).await?;
+
     let now = store::now();
 
     sqlx::query(
         r#"
         UPDATE production_lines 
-        SET code = ?, name = ?, description = ?, updated_at = ?
+        SET code = ?, name = ?, description = ?, zone_id = ?, updated_at = ?
         WHERE id = ? AND deleted_at IS NULL
         "#,
     )
     .bind(effective_code)
     .bind(effective_name)
     .bind(&effective_description)
+    .bind(&effective_zone_id)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -365,6 +407,8 @@ pub async fn update_production_line(
         code: effective_code.to_string(),
         name: effective_name.to_string(),
         description: effective_description,
+        zone_id: effective_zone_id,
+        zone_name: effective_zone_name,
         equipment_count: current.equipment_count,
         created_at: current.created_at.clone(),
         updated_at: now,
@@ -453,6 +497,7 @@ pub struct Equipment {
     pub code: String,
     pub name: String,
     pub status: String,
+    pub criticality: String,
     pub manufacturer: Option<String>,
     pub model: Option<String>,
     pub serial_number: Option<String>,
@@ -476,6 +521,7 @@ pub struct CreateEquipment {
     pub code: String,
     pub name: String,
     pub status: Option<String>,
+    pub criticality: Option<String>,
     pub production_line_id: Option<String>,
     pub parent_id: Option<String>,
     pub manufacturer: Option<String>,
@@ -490,6 +536,7 @@ pub struct UpdateEquipment {
     pub code: Option<String>,
     pub name: Option<String>,
     pub status: Option<String>,
+    pub criticality: Option<String>,
     #[serde(default)]
     pub production_line_id: PatchField<String>,
     #[serde(default)]
@@ -511,6 +558,7 @@ pub struct EquipmentFilter {
     pub q: Option<String>,
     pub site_id: Option<String>,
     pub status: Option<String>,
+    pub criticality: Option<String>,
     pub production_line_id: Option<String>,
     pub parent_id: Option<String>,
     pub cursor: Option<Cursor>,
@@ -536,6 +584,7 @@ struct RawEquipmentRow {
     code: String,
     name: String,
     status: String,
+    criticality: String,
     manufacturer: Option<String>,
     model: Option<String>,
     serial_number: Option<String>,
@@ -571,6 +620,7 @@ fn map_raw_equipment(r: RawEquipmentRow) -> Equipment {
         code: r.code,
         name: r.name,
         status: r.status,
+        criticality: r.criticality,
         manufacturer: r.manufacturer,
         model: r.model,
         serial_number: r.serial_number,
@@ -610,6 +660,7 @@ pub async fn list_equipments(
             e.code, 
             e.name, 
             e.status, 
+            e.criticality,
             e.manufacturer, 
             e.model, 
             e.serial_number, 
@@ -641,6 +692,11 @@ pub async fn list_equipments(
 
     if let Some(st) = filter.status.as_deref() {
         qb.push(" AND e.status = ").push_bind(st);
+    }
+
+    if let Some(c) = filter.criticality.as_deref().filter(|c| !c.is_empty()) {
+        validate_criticality(c)?;
+        qb.push(" AND e.criticality = ").push_bind(c);
     }
 
     if let Some(plid) = filter
@@ -709,6 +765,7 @@ const EQUIPMENT_DETAIL: &str = r#"
             e.code, 
             e.name, 
             e.status, 
+            e.criticality,
             e.manufacturer, 
             e.model, 
             e.serial_number, 
@@ -738,7 +795,7 @@ pub async fn equipments_by_code(
     code: &str,
 ) -> Result<Vec<Equipment>, MaintError> {
     actor.require_permission(Permission::EquipmentsView)?;
-    let rows: Vec<RawEquipmentRow> = sqlx::query_as(&format!("{EQUIPMENT_DETAIL} WHERE e.code=? COLLATE NOCASE AND e.deleted_at IS NULL AND (? OR e.site_id=?) ORDER BY e.site_id,e.id"))
+    let rows: Vec<RawEquipmentRow> = sqlx::query_as(AssertSqlSafe(format!("{EQUIPMENT_DETAIL} WHERE e.code=? COLLATE NOCASE AND e.deleted_at IS NULL AND (? OR e.site_id=?) ORDER BY e.site_id,e.id")))
         .bind(code).bind(actor.is_admin()).bind(&actor.site_id).fetch_all(pool).await?;
     Ok(rows.into_iter().map(map_raw_equipment).collect())
 }
@@ -758,9 +815,9 @@ async fn scoped_equipment(
     actor: &Actor,
     id: &str,
 ) -> Result<Equipment, MaintError> {
-    let row: Option<RawEquipmentRow> = sqlx::query_as(&format!(
+    let row: Option<RawEquipmentRow> = sqlx::query_as(AssertSqlSafe(format!(
         "{EQUIPMENT_DETAIL} WHERE e.id = ? AND e.deleted_at IS NULL AND (? OR e.site_id = ?)"
-    ))
+    )))
     .bind(id)
     .bind(actor.is_admin())
     .bind(&actor.site_id)
@@ -863,6 +920,13 @@ fn build_equipment_tree(raw_nodes: Vec<RawEquipmentTreeNode>) -> Vec<EquipmentTr
     roots
 }
 
+fn validate_criticality(value: &str) -> Result<&str, MaintError> {
+    match value.trim() {
+        v @ ("low" | "medium" | "high" | "critical") => Ok(v),
+        _ => Err(MaintError::BadRequest("Criticité invalide".into())),
+    }
+}
+
 pub async fn create_equipment(
     pool: &SqlitePool,
     actor: &Actor,
@@ -878,6 +942,7 @@ pub async fn create_equipment(
         None => "operational".to_string(),
     };
 
+    let criticality = validate_criticality(input.criticality.as_deref().unwrap_or("medium"))?;
     let pl_id = clean_opt_id(input.production_line_id);
     let parent_id = clean_opt_id(input.parent_id);
     let manufacturer = clean_opt_string(input.manufacturer, 128, "Le fabricant")?;
@@ -920,8 +985,8 @@ pub async fn create_equipment(
         INSERT INTO equipments (
             id, site_id, code, name, production_line_id, parent_id, status,
             manufacturer, model, serial_number, commissioned_on, description,
-            created_at, updated_at, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            created_at, updated_at, deleted_at, criticality
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
         "#,
     )
     .bind(&equipment_id)
@@ -938,6 +1003,7 @@ pub async fn create_equipment(
     .bind(&description)
     .bind(&now)
     .bind(&now)
+    .bind(criticality)
     .execute(&mut *tx)
     .await?;
 
@@ -986,6 +1052,10 @@ pub async fn update_equipment(
         None => None,
     };
 
+    let effective_criticality = match input.criticality.as_deref() {
+        Some(c) => validate_criticality(c)?.to_string(),
+        None => current.criticality.clone(),
+    };
     let effective_code = new_code.as_deref().unwrap_or(&current.code);
     let effective_name = new_name.as_deref().unwrap_or(&current.name);
     let effective_status = new_status.as_deref().unwrap_or(&current.status);
@@ -1078,7 +1148,7 @@ pub async fn update_equipment(
         UPDATE equipments 
         SET code = ?, name = ?, status = ?, production_line_id = ?, parent_id = ?,
             manufacturer = ?, model = ?, serial_number = ?, commissioned_on = ?,
-            description = ?, updated_at = ?
+            description = ?, criticality = ?, updated_at = ?
         WHERE id = ? AND deleted_at IS NULL
         "#,
     )
@@ -1092,6 +1162,7 @@ pub async fn update_equipment(
     .bind(&effective_sn)
     .bind(&effective_comm)
     .bind(&effective_desc)
+    .bind(&effective_criticality)
     .bind(&now)
     .bind(id)
     .execute(&mut *tx)
@@ -1185,7 +1256,7 @@ pub async fn delete_equipment(
     Ok(())
 }
 
-async fn validate_equipment_parent_and_line(
+pub(crate) async fn validate_equipment_parent_and_line(
     tx: &mut SqliteConnection,
     equipment_id: Option<&str>,
     site_id: &str,

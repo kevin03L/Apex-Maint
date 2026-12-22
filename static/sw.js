@@ -7,7 +7,7 @@
    ============================================================================ */
 'use strict';
 
-const CACHE_NAME = 'apex-maint-v0.8.0';
+const CACHE_NAME = 'apex-maint-v0.9.0-1';
 
 const STATIC_ASSETS = [
   '/',
@@ -16,6 +16,8 @@ const STATIC_ASSETS = [
   '/print.css',
   '/theme.js',
   '/app.js',
+  '/gmao.js',
+  '/import.js',
   '/offline.js',
   '/manifest.webmanifest',
   '/icons/icon-192.png',

@@ -60,6 +60,7 @@ pub enum Permission {
     UsersView,
     UsersManage,
     CountersRecord,
+    ImportsRun,
 }
 
 impl Permission {
@@ -104,6 +105,7 @@ impl Permission {
         Self::UsersView,
         Self::UsersManage,
         Self::CountersRecord,
+        Self::ImportsRun,
     ];
 
     /// Représentation textuelle exacte de la clé de permission (ex. `dashboard.view`).
@@ -148,6 +150,7 @@ impl Permission {
             Self::UsersView => "users.view",
             Self::UsersManage => "users.manage",
             Self::CountersRecord => "counters.record",
+            Self::ImportsRun => "imports.run",
         }
     }
 
@@ -193,6 +196,7 @@ impl Permission {
             "users.view" => Ok(Self::UsersView),
             "users.manage" => Ok(Self::UsersManage),
             "counters.record" => Ok(Self::CountersRecord),
+            "imports.run" => Ok(Self::ImportsRun),
             other => Err(ParsePermissionError(other.to_string())),
         }
     }
@@ -245,7 +249,7 @@ mod tests {
 
     #[test]
     fn all_permissions_roundtrip() {
-        assert_eq!(Permission::ALL.len(), 39);
+        assert_eq!(Permission::ALL.len(), 40);
         for &perm in Permission::ALL {
             let s = perm.as_str();
             let parsed = Permission::parse(s).expect("analyse de la permission");

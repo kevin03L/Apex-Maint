@@ -3,6 +3,7 @@ use crate::{Actor, MaintError, Permission};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 #[derive(Clone, Default, Deserialize, Serialize, Debug)]
@@ -94,7 +95,7 @@ pub async fn check(pool: &SqlitePool, actor: &Actor, f: &Filter) -> Result<(), M
     ] {
         if let Some(id) = id {
             let column = if table == "sites" { "id" } else { "site_id" };
-            let exists:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR {column}=?))")).bind(id).bind(actor.is_admin()).bind(&actor.site_id).fetch_one(pool).await?;
+            let exists:bool=sqlx::query_scalar(AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR {column}=?))"))).bind(id).bind(actor.is_admin()).bind(&actor.site_id).fetch_one(pool).await?;
             if !exists {
                 return Err(MaintError::NotFound(
                     "Filtre de site, ligne ou équipement".into(),
@@ -104,7 +105,7 @@ pub async fn check(pool: &SqlitePool, actor: &Actor, f: &Filter) -> Result<(), M
     }
     Ok(())
 }
-fn scope(q: &mut QueryBuilder<'_, Sqlite>, actor: &Actor, f: &Filter, alias: &str) {
+fn scope(q: &mut QueryBuilder<Sqlite>, actor: &Actor, f: &Filter, alias: &str) {
     if !actor.is_admin() {
         q.push(format!(" AND {alias}.site_id="))
             .push_bind(actor.site_id.clone());
@@ -114,7 +115,7 @@ fn scope(q: &mut QueryBuilder<'_, Sqlite>, actor: &Actor, f: &Filter, alias: &st
             .push_bind(v.clone());
     }
 }
-fn equipment_scope(q: &mut QueryBuilder<'_, Sqlite>, f: &Filter, column: &str) {
+fn equipment_scope(q: &mut QueryBuilder<Sqlite>, f: &Filter, column: &str) {
     if let Some(v) = &f.equipment_id {
         q.push(format!(" AND {column}=")).push_bind(v.clone());
     }
@@ -129,7 +130,7 @@ fn intervention_query(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
     overlap: bool,
-) -> QueryBuilder<'static, Sqlite> {
+) -> QueryBuilder<Sqlite> {
     let mut q = QueryBuilder::new(format!(
         "{select} FROM interventions i WHERE i.deleted_at IS NULL AND i.status<>'cancelled'"
     ));
@@ -154,7 +155,7 @@ async fn grouped(
     f: &Filter,
     from: DateTime<Utc>,
     to: DateTime<Utc>,
-    column: &str,
+    column: &'static str,
 ) -> Result<Value, MaintError> {
     let mut q = intervention_query(
         &format!("SELECT {column} AS key,count(*) AS count"),
@@ -178,10 +179,19 @@ pub async fn report(
     f: &Filter,
 ) -> Result<Value, MaintError> {
     actor.require_permission(Permission::ReportingView)?;
-    if ["costs", "stock"].contains(&name) {
+    if ["costs", "stock", "kpi"].contains(&name) {
         actor.require_permission(Permission::StockView)?;
     }
-    if !["activity", "reliability", "preventive", "costs", "stock"].contains(&name) {
+    if ![
+        "activity",
+        "reliability",
+        "preventive",
+        "costs",
+        "stock",
+        "kpi",
+    ]
+    .contains(&name)
+    {
         return Err(MaintError::NotFound("Rapport".into()));
     }
     check(pool, actor, f).await?;
@@ -189,6 +199,67 @@ pub async fn report(
     let mut data = data(pool, actor, name, f, from, to).await?;
     enrich(pool, actor, &mut data).await?;
     Ok(json!({"report":name,"from":from.to_rfc3339(),"to":to.to_rfc3339(),"data":data}))
+}
+/// Synthèse de maintenance : arriéré, retards, ratio préventif/curatif, disponibilité et coûts.
+async fn kpi(
+    pool: &SqlitePool,
+    actor: &Actor,
+    f: &Filter,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Value, MaintError> {
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let today = Local::now().date_naive().to_string();
+    let mut q = QueryBuilder::new("SELECT count(*) AS backlog,COALESCE(sum(i.approval='pending'),0) AS pending_requests,COALESCE(sum(i.planned_start IS NOT NULL AND i.planned_start<");
+    q.push_bind(now).push("),0) AS overdue FROM interventions i WHERE i.deleted_at IS NULL AND i.status IN ('open','in_progress')");
+    scope(&mut q, actor, f, "i");
+    equipment_scope(&mut q, f, "i.equipment_id");
+    let open = q.build().fetch_one(pool).await?;
+
+    let mut q = QueryBuilder::new("SELECT count(*) FROM maintenance_plans p WHERE p.deleted_at IS NULL AND p.active=1 AND p.next_due_date<");
+    q.push_bind(today);
+    scope(&mut q, actor, f, "p");
+    equipment_scope(&mut q, f, "p.equipment_id");
+    let preventive_overdue: i64 = q.build_query_scalar().fetch_one(pool).await?;
+
+    let mut q = QueryBuilder::new("SELECT COALESCE(sum(i.type='preventive'),0) AS preventive,COALESCE(sum(i.type IN ('corrective','a_posteriori')),0) AS corrective FROM interventions i WHERE i.deleted_at IS NULL AND i.status='completed' AND i.completed_at>=");
+    q.push_bind(from.to_rfc3339())
+        .push(" AND i.completed_at<")
+        .push_bind(to.to_rfc3339());
+    scope(&mut q, actor, f, "i");
+    equipment_scope(&mut q, f, "i.equipment_id");
+    let done = q.build().fetch_one(pool).await?;
+    let preventive: i64 = done.get("preventive");
+    let corrective: i64 = done.get("corrective");
+
+    let mut q = QueryBuilder::new("SELECT count(*) FROM equipments e WHERE e.deleted_at IS NULL");
+    scope(&mut q, actor, f, "e");
+    equipment_scope(&mut q, f, "e.id");
+    let equipments: i64 = q.build_query_scalar().fetch_one(pool).await?;
+
+    let reliability = Box::pin(data(pool, actor, "reliability", f, from, to)).await?;
+    let costs = Box::pin(data(pool, actor, "costs", f, from, to)).await?;
+    let calendar = (to - from).num_seconds() as f64 / 60. * equipments as f64;
+    let downtime = reliability["downtime_minutes"].as_f64().unwrap_or(0.);
+    let parts = costs["parts_cost_cents"].as_i64().unwrap_or(0);
+    let labor = costs["labor_cost_cents"].as_i64().unwrap_or(0);
+    Ok(json!({
+        "backlog": open.get::<i64, _>("backlog"),
+        "pending_requests": open.get::<i64, _>("pending_requests"),
+        "overdue": open.get::<i64, _>("overdue"),
+        "preventive_overdue": preventive_overdue,
+        "preventive_completed": preventive,
+        "corrective_completed": corrective,
+        "preventive_ratio_percent": (preventive + corrective > 0)
+            .then(|| preventive as f64 * 100. / (preventive + corrective) as f64),
+        "availability_percent": (calendar > 0.)
+            .then(|| (100. * (1. - downtime / calendar)).clamp(0., 100.)),
+        "mtbf_minutes": reliability["mtbf_minutes"],
+        "mttr_minutes": reliability["mttr_minutes"],
+        "parts_cost_cents": parts,
+        "labor_cost_cents": labor,
+        "total_cost_cents": parts + labor,
+    }))
 }
 async fn data(
     pool: &SqlitePool,
@@ -290,7 +361,7 @@ async fn data(
                 .push_bind(to.to_rfc3339())
                 .push(" GROUP BY i.equipment_id ORDER BY i.equipment_id");
             let parts = q.build().fetch_all(pool).await?;
-            let mut labor=QueryBuilder::new("SELECT i.equipment_id,t.user_id,COALESCE(sum(t.duration_minutes),0) AS duration_minutes FROM intervention_technicians t JOIN interventions i ON i.id=t.intervention_id WHERE i.deleted_at IS NULL AND i.status<>'cancelled'");
+            let mut labor=QueryBuilder::new("SELECT i.equipment_id,t.user_id,COALESCE(sum(t.duration_minutes),0) AS duration_minutes,CAST(COALESCE(sum(t.duration_minutes*COALESCE(t.hourly_rate_cents,0)),0)/60 AS INTEGER) AS cost_cents FROM intervention_technicians t JOIN interventions i ON i.id=t.intervention_id WHERE i.deleted_at IS NULL AND i.status<>'cancelled'");
             scope(&mut labor, actor, f, "i");
             equipment_scope(&mut labor, f, "i.equipment_id");
             if let Some(kind) = &f.kind {
@@ -304,9 +375,10 @@ async fn data(
                 .push(" GROUP BY i.equipment_id,t.user_id ORDER BY i.equipment_id,t.user_id");
             let time = labor.build().fetch_all(pool).await?;
             Ok(
-                json!({"parts_cost_cents":parts.iter().map(|r|r.get::<i64,_>("cost_cents")).sum::<i64>(),"by_equipment":parts.iter().map(|r|json!({"equipment_id":r.get::<Option<String>,_>("equipment_id"),"cost_cents":r.get::<i64,_>("cost_cents")})).collect::<Vec<_>>(),"labor":time.iter().map(|r|json!({"equipment_id":r.get::<Option<String>,_>("equipment_id"),"user_id":r.get::<String,_>("user_id"),"duration_minutes":r.get::<i64,_>("duration_minutes")})).collect::<Vec<_>>()}),
+                json!({"parts_cost_cents":parts.iter().map(|r|r.get::<i64,_>("cost_cents")).sum::<i64>(),"by_equipment":parts.iter().map(|r|json!({"equipment_id":r.get::<Option<String>,_>("equipment_id"),"cost_cents":r.get::<i64,_>("cost_cents")})).collect::<Vec<_>>(),"labor":time.iter().map(|r|json!({"equipment_id":r.get::<Option<String>,_>("equipment_id"),"user_id":r.get::<String,_>("user_id"),"duration_minutes":r.get::<i64,_>("duration_minutes"),"cost_cents":r.get::<i64,_>("cost_cents")})).collect::<Vec<_>>(),"labor_cost_cents":time.iter().map(|r|r.get::<i64,_>("cost_cents")).sum::<i64>()}),
             )
         }
+        "kpi" => kpi(pool, actor, f, from, to).await,
         "stock" => {
             let mut q=QueryBuilder::new("SELECT p.id AS part_id,p.reference,p.name,p.unit_price_cents,COALESCE((SELECT sum(s.quantity) FROM stock s WHERE s.part_id=p.id AND s.site_id=p.site_id),0) AS quantity,COALESCE(p.alert_threshold,CAST((SELECT value FROM app_settings WHERE key='stock_alert_threshold') AS INTEGER)) AS threshold FROM parts p WHERE p.deleted_at IS NULL");
             scope(&mut q, actor, f, "p");
@@ -347,6 +419,7 @@ pub async fn widget(
             let d = data(pool, actor, "activity", f, from, to).await?;
             json!({"mean_minutes":d["response_mean_minutes"],"median_minutes":d["response_median_minutes"]})
         }
+        "kpi_overview" => data(pool, actor, "kpi", f, from, to).await?,
         "mtbf_mttr" => data(pool, actor, "reliability", f, from, to).await?,
         "downtime" => {
             let mut d = data(pool, actor, "reliability", f, from, to).await?;

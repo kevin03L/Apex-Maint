@@ -5,7 +5,7 @@ use lettre::{
     message::{Mailbox, MultiPart},
     transport::smtp::{
         authentication::Credentials,
-        client::{Tls, TlsParameters},
+        client::{Certificate, Tls, TlsParameters},
     },
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
 };
@@ -36,15 +36,17 @@ pub fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 pub fn content(title: &str, text: &str, url: &str) -> (String, String) {
-    (
-        format!("{title}\n\n{text}\n\n{url}"),
-        format!(
-            "<h1>{}</h1><p>{}</p><p><a href=\"{}\">Ouvrir dans Apex Maint</a></p>",
-            escape(title),
-            escape(text),
+    let mut plain = format!("{title}\n\n{text}");
+    let mut html = format!("<h1>{}</h1><p>{}</p>", escape(title), escape(text));
+    // Sans adresse (e-mail de test), aucun lien vide.
+    if !url.is_empty() {
+        plain.push_str(&format!("\n\n{url}"));
+        html.push_str(&format!(
+            "<p><a href=\"{}\">Ouvrir dans Apex Maint</a></p>",
             escape(url)
-        ),
-    )
+        ));
+    }
+    (plain, html)
 }
 // Les champs restent explicites pour les appels effectués dans les transactions métier.
 #[allow(clippy::too_many_arguments)]
@@ -451,8 +453,45 @@ pub async fn test(pool: &SqlitePool, actor: &Actor) -> Result<(), MaintError> {
     tx.commit().await?;
     Ok(())
 }
+/// Fichier PEM d'une autorité d'entreprise, ajoutée à celles du système.
+pub const SMTP_CA_ENV: &str = "APEX_MAINT_SMTP_CA_CERT";
+
+/// Vérification stricte du certificat et du nom du serveur ; rien ne permet de la désactiver.
+fn tls_parameters(host: String) -> Result<TlsParameters, MaintError> {
+    let refused = |reason: String| {
+        tracing::warn!("SMTP : {reason}");
+        MaintError::BadRequest(reason)
+    };
+    let mut builder = TlsParameters::builder(host);
+    if let Some(path) = std::env::var_os(SMTP_CA_ENV).filter(|v| !v.is_empty()) {
+        // Un fichier demandé mais inutilisable arrête l'envoi au lieu d'être ignoré.
+        let unreadable = || {
+            refused(format!(
+                "certificat d'autorité inutilisable ({SMTP_CA_ENV})"
+            ))
+        };
+        let pem = std::fs::read(path).map_err(|_| unreadable())?;
+        if !pem.windows(17).any(|w| w == b"BEGIN CERTIFICATE") {
+            return Err(unreadable());
+        }
+        builder =
+            builder.add_root_certificate(Certificate::from_pem(&pem).map_err(|_| unreadable())?);
+    }
+    builder
+        .build()
+        .map_err(|_| refused("configuration TLS impossible (nom du serveur, autorités)".into()))
+}
+
 pub async fn send_pending(pool: &SqlitePool, files: &FileStore) -> Result<(), MaintError> {
     let mut conn = pool.acquire().await?;
+    // Un jeton expiré ne sert plus : son message n'attend pas un SMTP coupé ou en panne pour être
+    // effacé.
+    let expired = (chrono::Utc::now() - chrono::Duration::minutes(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sqlx::query("UPDATE outbox_emails SET status='failed',body_text='',body_html='',last_error='Lien de réinitialisation expiré avant envoi' WHERE event='password_reset' AND status='pending' AND created_at<?")
+        .bind(expired)
+        .execute(&mut *conn)
+        .await?;
     if raw(&mut conn, "smtp.enabled").await? != "true" {
         return Ok(());
     }
@@ -466,8 +505,7 @@ pub async fn send_pending(pool: &SqlitePool, files: &FileStore) -> Result<(), Ma
         .port(port)
         .timeout(Some(std::time::Duration::from_secs(10)));
     if security != "none" {
-        let tls = TlsParameters::new(host)
-            .map_err(|_| MaintError::BadRequest("Nom de serveur SMTP invalide".into()))?;
+        let tls = tls_parameters(host)?;
         builder = builder.tls(if security == "tls" {
             Tls::Wrapper(tls)
         } else {
@@ -521,7 +559,13 @@ pub async fn send_pending(pool: &SqlitePool, files: &FileStore) -> Result<(), Ma
         };
         let next = (chrono::Utc::now() + chrono::Duration::minutes(delay.unwrap_or(120)))
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sqlx::query("UPDATE outbox_emails SET status=?,attempts=attempts+1,last_error=?,sent_at=?,next_attempt_at=? WHERE id=? AND status='pending'").bind(status).bind(if success{None}else{Some("Échec de l'envoi SMTP ; vérifiez la connexion et les paramètres")}).bind(if success{Some(store::now())}else{None}).bind(next).bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE outbox_emails SET status=?,attempts=attempts+1,last_error=?,sent_at=?,next_attempt_at=? WHERE id=? AND status='pending'").bind(status).bind(if success{None}else{Some("Échec de l'envoi SMTP ; vérifiez la connexion et les paramètres")}).bind(if success{Some(store::now())}else{None}).bind(next).bind(&id).execute(&mut *tx).await?;
+        // Le corps porte le jeton de réinitialisation en clair, alors que seule son empreinte
+        // doit rester en base (et dans les sauvegardes) : effacé dès l'envoi terminé.
+        sqlx::query("UPDATE outbox_emails SET body_text='',body_html='' WHERE id=? AND event='password_reset' AND status<>'pending'")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
     }
     Ok(())

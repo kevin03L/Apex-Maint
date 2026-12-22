@@ -59,6 +59,37 @@ fn validation_dispositions_et_parametres() {
     assert!(dashboard::validate(&l).is_err());
 }
 #[tokio::test]
+async fn un_delegue_ne_detourne_pas_les_liens_de_reinitialisation() {
+    let (pool, admin) = fixture().await;
+    smtp(&pool, &admin).await;
+    let delegue = Actor::new(
+        "responsable",
+        Some("a".into()),
+        Role::Responsable,
+        [Permission::SettingsView, Permission::SettingsEdit],
+    );
+    for (section, input) in [
+        ("smtp", json!({"host":"pirate.example.test"})),
+        (
+            "general",
+            json!({"public_base_url":"https://pirate.example.test"}),
+        ),
+    ] {
+        let refus = settings::save(&pool, &files(), &delegue, section, input).await;
+        assert!(matches!(refus, Err(MaintError::Forbidden(_))), "{refus:?}");
+    }
+    // Les autres réglages généraux restent délégables, adresse inchangée comprise.
+    settings::save(
+        &pool,
+        &files(),
+        &delegue,
+        "general",
+        json!({"app_name":"Atelier","public_base_url":"https://maint.example.test"}),
+    )
+    .await
+    .unwrap();
+}
+#[tokio::test]
 async fn resolution_dispositions_et_droits() {
     let (pool, admin) = fixture().await;
     dashboard::save(
@@ -702,4 +733,30 @@ async fn alerte_echec_sauvegarde_reservee_aux_parametres_et_quotidienne() {
         count(pool.clone()).await,
         vec!["admin@example.test".to_string()]
     );
+}
+
+#[tokio::test]
+async fn jeton_expire_efface_meme_si_le_smtp_est_coupe() {
+    let pool = db::open(None).await.unwrap();
+    for (id, created) in [
+        ("ancien", "2020-01-01T00:00:00.000Z"),
+        ("recent", "2999-01-01T00:00:00.000Z"),
+    ] {
+        sqlx::query("INSERT INTO outbox_emails(id,event,to_address,subject,body_text,body_html,status,attempts,next_attempt_at,created_at) VALUES(?,'password_reset','a@b.fr','s','jeton','<p>jeton</p>','pending',0,?,?)")
+            .bind(id)
+            .bind(created)
+            .bind(created)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    notifications::send_pending(&pool, &files()).await.unwrap();
+    let rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id,status,body_text||body_html FROM outbox_emails ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows[0], ("ancien".into(), "failed".into(), String::new()));
+    assert_eq!(rows[1].1, "pending");
+    assert!(rows[1].2.contains("jeton"));
 }

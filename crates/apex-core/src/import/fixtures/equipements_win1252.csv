@@ -1,0 +1,10 @@
+
+;;;
+ Désignation ;Criticité;Mise en service; Code équipement ;Observations;Statut
+Pompe à huile n° 1;Élevée;15/03/2021;  EQ-É01  ;"Première ligne
+Deuxième ligne; avec point-virgule et ""guillemets""";En service
+;;;;;
+Compresseur « Atlas » – 8 bars;Critique;44256;EQ-02 ; "Coût : 1 250 €" ;Arrêt
+Doublon;;;eq-é01;;
+Sans code;;;;;
+Palettiseur;Moyenne;31/12/2020;EQ-03;;Dégradé

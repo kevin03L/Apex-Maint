@@ -1,4 +1,6 @@
-//! Exports filtrés : neutralisation des formules et types natifs dans les classeurs.
+//! Exports filtrés : neutralisation des formules et types natifs dans les classeurs, et mise
+//! en forme des PDF (listes, rapports, fiche d'intervention).
+use super::pdf::{Body, Section};
 use crate::{
     interventions, maintenance, referentiel, stock, store, Actor, Cursor, MaintError, Permission,
 };
@@ -73,6 +75,7 @@ pub async fn list(
                         q: string(p, "q"),
                         site_id: string(p, "site_id"),
                         status: string(p, "status"),
+                        criticality: string(p, "criticality"),
                         production_line_id: string(p, "production_line_id"),
                         parent_id: string(p, "parent_id"),
                         cursor: cursor.clone(),
@@ -344,7 +347,7 @@ pub fn label(key: &str) -> String {
         ("user_display_name", "Intervenant"),
         ("name", "Désignation"),
         ("reference", "Référence"),
-        ("key", "Valeur"),
+        ("key", "Libellé"),
         ("count", "Nombre"),
         ("equipment_id", "Équipement"),
         ("user_id", "Utilisateur"),
@@ -366,13 +369,6 @@ pub fn label(key: &str) -> String {
         ("low", "Stock bas"),
         ("response_mean_minutes", "Délai moyen de réponse (min)"),
         ("response_median_minutes", "Délai médian de réponse (min)"),
-        ("description", "Description"),
-        ("created_at", "Créée le"),
-        ("updated_at", "Mise à jour le"),
-        ("cancelled_at", "Annulée le"),
-        ("cancel_reason", "Motif d'annulation"),
-        ("technicians_summary", "Intervenants"),
-        ("equipment_label", "Équipement"),
         ("code", "Code"),
         ("title", "Titre"),
         ("type", "Type"),
@@ -384,14 +380,18 @@ pub fn label(key: &str) -> String {
         ("completed_at", "Terminée le"),
         ("duration_minutes", "Durée (min)"),
         ("solution_report", "Compte rendu"),
-        ("documents_count", "Documents"),
         ("quantity", "Quantité"),
         ("unit_price_cents", "Prix unitaire"),
-        ("part_reference", "Référence"),
-        ("part_name", "Désignation"),
-        ("maintenance_plan_url", "Planning préventif"),
-        ("sub_interventions_count", "Sous-interventions"),
-        ("location_code", "Emplacement"),
+        ("labor_cost_cents", "Coût de la main-d'œuvre"),
+        ("total_cost_cents", "Coût total"),
+        ("backlog", "Arriéré"),
+        ("pending_requests", "Demandes à qualifier"),
+        ("overdue", "En retard"),
+        ("preventive_overdue", "Préventif en retard"),
+        ("preventive_completed", "Préventif réalisé"),
+        ("corrective_completed", "Correctif réalisé"),
+        ("preventive_ratio_percent", "Part du préventif (%)"),
+        ("availability_percent", "Disponibilité (%)"),
     ];
     known
         .iter()
@@ -525,6 +525,30 @@ fn civil_date(s: &str) -> Option<chrono::NaiveDate> {
         None
     }
 }
+/// Montant en euros à partir de centimes : « 1 234,56 € », espaces insécables.
+fn money(cents: i64) -> String {
+    let abs = cents.unsigned_abs();
+    let units = (abs / 100).to_string();
+    let mut grouped = String::new();
+    for (i, c) in units.chars().enumerate() {
+        if i > 0 && (units.len() - i).is_multiple_of(3) {
+            grouped.push('\u{a0}');
+        }
+        grouped.push(c);
+    }
+    let sign = if cents < 0 { "-" } else { "" };
+    format!("{sign}{grouped},{:02}\u{a0}€", abs % 100)
+}
+/// Valeur d'un PDF : texte intact (aucune formule à neutraliser) et montants en euros.
+fn pdf_display(v: &Value, key: &str) -> String {
+    match v.as_i64() {
+        Some(n) if key.ends_with("_cents") => money(n),
+        _ => match v.as_str() {
+            Some(s) if civil_date(s).is_none() && date(s).is_none() => s.into(),
+            _ => display(v, key),
+        },
+    }
+}
 fn display(v: &Value, key: &str) -> String {
     if v.is_null() {
         return String::new();
@@ -654,66 +678,338 @@ pub fn xlsx(headers: &[Column], rows: &[Vec<Value>]) -> Result<Vec<u8>, MaintErr
     sheet.autofit();
     workbook.save_to_buffer().map_err(fail)
 }
+/// Titre français d'un export PDF ; les lignes d'un rapport commencent par leur section.
+fn pdf_title<'a>(name: &'a str, headers: &[Column]) -> &'a str {
+    let report = headers.first().is_some_and(|c| c.key == "section");
+    match name {
+        "activity" if report => "Rapport d'activité",
+        "reliability" if report => "Rapport de fiabilité",
+        "preventive" if report => "Rapport de maintenance préventive",
+        "costs" if report => "Rapport des coûts",
+        "stock" if report => "Rapport de stock",
+        "kpi" if report => "Indicateurs de maintenance",
+        "interventions" => "Liste des interventions",
+        "equipments" => "Liste des équipements",
+        "parts" => "Liste des pièces",
+        "stock" => "État du stock",
+        "movements" => "Mouvements de stock",
+        "maintenance_plans" => "Plans de maintenance préventive",
+        other => other,
+    }
+}
 pub fn pdf(
-    title: &str,
+    name: &str,
     headers: &[Column],
     rows: &[Vec<Value>],
     landscape: bool,
 ) -> Result<Vec<u8>, MaintError> {
-    use genpdf::{
-        elements::Paragraph,
-        fonts::{FontData, FontFamily},
-        Element,
-    };
-    let fonts = FontFamily {
-        regular: FontData::new(
-            include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf").to_vec(),
-            None,
-        )
-        .map_err(fail)?,
-        bold: FontData::new(
-            include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf").to_vec(),
-            None,
-        )
-        .map_err(fail)?,
-        italic: FontData::new(
-            include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf").to_vec(),
-            None,
-        )
-        .map_err(fail)?,
-        bold_italic: FontData::new(
-            include_bytes!("../../assets/fonts/LiberationSans-BoldItalic.ttf").to_vec(),
-            None,
-        )
-        .map_err(fail)?,
-    };
-    let mut doc = genpdf::Document::new(fonts);
-    doc.set_title(title);
-    doc.set_font_size(9);
-    if landscape {
-        doc.set_paper_size(genpdf::Size::new(297, 210));
-    }
-    let mut decorator = genpdf::SimplePageDecorator::new();
-    decorator.set_margins(10);
-    doc.set_page_decorator(decorator);
-    doc.push(Paragraph::new(title).styled(genpdf::style::Style::new().bold().with_font_size(16)));
-    for row in rows {
-        let mut table = genpdf::elements::TableLayout::new(vec![1, 3]);
-        table.set_cell_decorator(genpdf::elements::FrameCellDecorator::new(true, true, false));
-        for (key, value) in headers.iter().zip(row) {
-            if !value.is_null() {
-                table
-                    .row()
-                    .element(Paragraph::new(key.label.as_str()))
-                    .element(Paragraph::new(display(value, &key.key)))
-                    .push()
-                    .map_err(fail)?;
-            }
-        }
-        doc.push(table);
-        doc.push(genpdf::elements::Break::new(1));
-    }
-    let mut bytes = Vec::new();
-    doc.render(&mut bytes).map_err(fail)?;
-    Ok(bytes)
+    let records = rows.iter().map(|row| {
+        headers
+            .iter()
+            .zip(row)
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| (key.label.as_str(), pdf_display(value, &key.key)))
+            .collect()
+    });
+    super::pdf::render(pdf_title(name, headers), records, landscape)
 }
+
+const MISSING: &str = "Non renseigné";
+
+/// Date et heure locales d'un horodatage ; date civile ou texte tel quel à défaut.
+fn when(s: &str) -> String {
+    pdf_display(&json!(s), "")
+}
+fn translated(key: &str, code: &str) -> String {
+    code_label(key, code).unwrap_or(code).to_string()
+}
+/// Durée en minutes, doublée en heures à partir d'une heure.
+fn minutes(m: i64) -> String {
+    if m < 60 {
+        format!("{m} min")
+    } else {
+        format!("{m} min ({} h {:02})", m / 60, m % 60)
+    }
+}
+fn filled(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Gamme cochée : une ligne par opération.
+fn checklist_section(checklist: Option<&Value>) -> Section {
+    let items = checklist.and_then(Value::as_array);
+    let Some(items) = items.filter(|items| !items.is_empty()) else {
+        return Section {
+            title: "Gamme opératoire".into(),
+            body: Body::Fields(vec![("Gamme", "Aucune opération".into())]),
+        };
+    };
+    let mut done = 0;
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let at = item["done_at"].as_str();
+            done += usize::from(at.is_some());
+            let trace = match (at, item["done_by_name"].as_str()) {
+                (Some(at), Some(by)) => format!("{}\n{by}", when(at)),
+                (Some(at), None) => when(at),
+                _ => String::new(),
+            };
+            vec![
+                (i + 1).to_string(),
+                item["label"].as_str().unwrap_or_default().into(),
+                if item["required"].as_bool() == Some(true) {
+                    "Oui"
+                } else {
+                    "Non"
+                }
+                .into(),
+                if at.is_some() { "Oui" } else { "Non" }.into(),
+                trace,
+                item["note"].as_str().unwrap_or_default().into(),
+            ]
+        })
+        .collect();
+    Section {
+        title: format!(
+            "Gamme opératoire ({done} sur {} opérations réalisées)",
+            items.len()
+        ),
+        body: Body::Table {
+            widths: &[0.05, 0.34, 0.11, 0.08, 0.17, 0.25],
+            header: &[
+                "N°",
+                "Opération",
+                "Obligatoire",
+                "Faite",
+                "Fait le / par",
+                "Note",
+            ],
+            rows,
+        },
+    }
+}
+
+/// Fiche PDF d'une intervention. `parts` vaut `None` sans la permission de consulter le stock :
+/// ni pièces ni aucun coût (pièces, main-d'œuvre, total) ne sont alors écrits.
+pub fn intervention_sheet(
+    i: &interventions::Intervention,
+    parts: Option<&[stock::InterventionPart]>,
+    plan_url: Option<&str>,
+) -> Result<Vec<u8>, MaintError> {
+    let mut general = vec![
+        ("Code", i.code.clone()),
+        ("Titre", i.title.clone()),
+        ("Type", translated("type", &i.r#type)),
+        ("Priorité", translated("priority", &i.priority)),
+        ("Statut", translated("status", &i.status)),
+    ];
+    if i.approval == "pending" {
+        general.push(("Validation", "Demande à qualifier".into()));
+    }
+    general.push((
+        "État machine",
+        translated("machine_state", &i.machine_state),
+    ));
+    general.push((
+        "Équipement",
+        i.equipment
+            .as_ref()
+            .map_or("Aucun".into(), |e| format!("{} — {}", e.code, e.name)),
+    ));
+    if let Some(p) = &i.parent {
+        general.push(("Intervention parente", format!("{} — {}", p.code, p.title)));
+    }
+    if let Some(plan) = &i.maintenance_plan {
+        let text = |k: &str| plan[k].as_str().unwrap_or_default();
+        general.push((
+            "Plan préventif",
+            format!("{} — {}", text("code"), text("title")),
+        ));
+    }
+    if let Some(occurrence) = &i.maintenance_occurrence {
+        if let Some(due) = occurrence["due_date"].as_str() {
+            general.push(("Échéance traitée", when(due)));
+        }
+        if let Some(due) = occurrence["due_counter"].as_i64() {
+            general.push(("Échéance compteur", due.to_string()));
+        }
+    }
+    if let Some(url) = plan_url {
+        general.push(("Lien vers le plan", url.into()));
+    }
+    if let Some(u) = &i.reported_by {
+        general.push(("Déclarée par", u.display_name.clone()));
+    }
+    if let Some(d) = filled(i.description.as_deref()) {
+        general.push(("Description", d));
+    }
+    if i.documents_count > 0 {
+        general.push(("Documents joints", i.documents_count.to_string()));
+    }
+
+    let mut dates = vec![("Déclarée le", when(&i.reported_at))];
+    if let Some(d) = &i.planned_start {
+        dates.push(("Planifiée le", when(d)));
+    }
+    if let Some(m) = i.planned_minutes {
+        dates.push(("Durée prévue", minutes(m)));
+    }
+    let optional = |d: &Option<String>| d.as_deref().map_or(MISSING.into(), when);
+    dates.push(("Démarrée le", optional(&i.started_at)));
+    dates.push(("Terminée le", optional(&i.completed_at)));
+    dates.push((
+        "Durée de l'intervention",
+        i.duration_minutes.map_or(MISSING.into(), minutes),
+    ));
+    if let Some(d) = &i.cancelled_at {
+        dates.push(("Annulée le", when(d)));
+        if let Some(u) = &i.cancelled_by {
+            dates.push(("Annulée par", u.display_name.clone()));
+        }
+        if let Some(reason) = filled(i.cancel_reason.as_deref()) {
+            dates.push(("Motif d'annulation", reason));
+        }
+    }
+
+    let text = |v: &Option<String>| filled(v.as_deref()).unwrap_or_else(|| MISSING.into());
+    let diagnosis = vec![
+        ("Symptôme", text(&i.symptom)),
+        ("Cause", text(&i.cause)),
+        ("Remède", text(&i.remedy)),
+        ("Famille de cause", text(&i.failure_cause_label)),
+        ("Compte rendu", text(&i.solution_report)),
+    ];
+
+    let mut sections = vec![
+        Section {
+            title: "Informations générales".into(),
+            body: Body::Fields(general),
+        },
+        Section {
+            title: "Dates et durées".into(),
+            body: Body::Fields(dates),
+        },
+        Section {
+            title: "Diagnostic et compte rendu".into(),
+            body: Body::Fields(diagnosis),
+        },
+        checklist_section(i.checklist.as_ref()),
+    ];
+
+    let time: i64 = i
+        .technicians
+        .iter()
+        .filter_map(|t| t.duration_minutes)
+        .sum();
+    let mut team: Vec<Vec<String>> = i
+        .technicians
+        .iter()
+        .map(|t| {
+            vec![
+                t.display_name.clone(),
+                if t.is_lead {
+                    "Responsable"
+                } else {
+                    "Intervenant"
+                }
+                .into(),
+                t.duration_minutes.map_or(MISSING.into(), minutes),
+            ]
+        })
+        .collect();
+    if team.is_empty() {
+        team.push(vec![
+            "Aucun intervenant".into(),
+            String::new(),
+            String::new(),
+        ]);
+    } else {
+        team.push(vec!["Temps total".into(), String::new(), minutes(time)]);
+    }
+    sections.push(Section {
+        title: "Intervenants et temps passés".into(),
+        body: Body::Table {
+            widths: &[0.5, 0.2, 0.3],
+            header: &["Intervenant", "Rôle", "Temps passé"],
+            rows: team,
+        },
+    });
+
+    if let Some(subs) = i.sub_interventions.as_ref().filter(|s| !s.is_empty()) {
+        sections.push(Section {
+            title: "Sous-interventions".into(),
+            body: Body::Table {
+                widths: &[0.2, 0.6, 0.2],
+                header: &["Code", "Titre", "Statut"],
+                rows: subs
+                    .iter()
+                    .map(|s| {
+                        vec![
+                            s.code.clone(),
+                            s.title.clone(),
+                            translated("status", &s.status),
+                        ]
+                    })
+                    .collect(),
+            },
+        });
+    }
+
+    if let Some(parts) = parts {
+        let mut total = 0;
+        let mut rows: Vec<Vec<String>> = parts
+            .iter()
+            .map(|p| {
+                let amount = p.quantity * p.unit_price_cents;
+                total += amount;
+                vec![
+                    p.part_reference.clone(),
+                    p.part_name.clone(),
+                    p.location_code.clone(),
+                    p.quantity.to_string(),
+                    money(p.unit_price_cents),
+                    money(amount),
+                ]
+            })
+            .collect();
+        if rows.is_empty() {
+            let mut none = vec![String::new(); 6];
+            none[1] = "Aucune pièce consommée".into();
+            rows.push(none);
+        }
+        sections.push(Section {
+            title: "Pièces consommées".into(),
+            body: Body::Table {
+                widths: &[0.22, 0.3, 0.14, 0.09, 0.125, 0.125],
+                header: &[
+                    "Référence",
+                    "Désignation",
+                    "Emplacement",
+                    "Quantité",
+                    "Prix unitaire",
+                    "Montant",
+                ],
+                rows,
+            },
+        });
+        sections.push(Section {
+            title: "Coûts".into(),
+            body: Body::Fields(vec![
+                ("Coût des pièces", money(total)),
+                ("Coût de la main-d'œuvre", money(i.labor_cost_cents)),
+                ("Coût total", money(total + i.labor_cost_cents)),
+            ]),
+        });
+    }
+
+    super::pdf::document(&format!("Fiche d'intervention {}", i.code), &sections)
+}
+
+#[cfg(test)]
+#[path = "pdf_tests.rs"]
+mod pdf_tests;

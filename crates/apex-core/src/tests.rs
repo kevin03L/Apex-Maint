@@ -780,6 +780,7 @@ async fn referentiel_equipements_cycle_et_profondeur() {
             &pool,
             &admin.actor,
             CreateEquipment {
+                criticality: None,
                 site_id: Some(site_id.clone()),
                 code: code.clone(),
                 name: format!("Équipement {i}"),
@@ -805,6 +806,7 @@ async fn referentiel_equipements_cycle_et_profondeur() {
         &pool,
         &admin.actor,
         CreateEquipment {
+            criticality: None,
             site_id: Some(site_id.clone()),
             code: "EQ-09".into(),
             name: "Équipement 9 (trop profond)".into(),

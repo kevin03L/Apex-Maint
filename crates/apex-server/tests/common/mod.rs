@@ -277,6 +277,8 @@ pub struct Server {
     pub settings: Settings,
     pub config: PathBuf,
     dir: TempDir,
+    /// Variables du processus, reprises au redémarrage.
+    envs: Vec<(String, String)>,
 }
 
 impl Server {
@@ -299,6 +301,10 @@ impl Server {
             settings,
             config,
             dir,
+            envs: envs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         };
         server.wait_ready();
         server
@@ -390,7 +396,17 @@ impl Server {
     pub fn restart(&mut self) {
         // Redémarrage brutal volontaire : vérifie aussi la persistance dans le WAL.
         self.child.kill();
-        self.child = ChildGuard(Some(spawn_engine(&self.dir.path, &self.config, "engine")));
+        let envs: Vec<(&str, &str)> = self
+            .envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        self.child = ChildGuard(Some(spawn_engine_with_env(
+            &self.dir.path,
+            &self.config,
+            "engine",
+            &envs,
+        )));
         self.wait_ready();
     }
 

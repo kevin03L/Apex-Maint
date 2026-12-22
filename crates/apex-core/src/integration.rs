@@ -8,6 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
 mod ingest;
@@ -196,9 +197,9 @@ pub async fn create_key(
         },
     )
     .await?;
-    let item: IntegrationKey = sqlx::query_as(&format!(
+    let item: IntegrationKey = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {KEY_COLUMNS} FROM integration_keys WHERE id=?"
-    ))
+    )))
     .bind(&id)
     .fetch_one(&mut *tx)
     .await?;
@@ -213,7 +214,7 @@ pub async fn keys(
 ) -> Result<crate::referentiel::Page<IntegrationKey>, MaintError> {
     actor.require_permission(Permission::SettingsView)?;
     let limit = limit.clamp(1, 200) as usize;
-    let mut items:Vec<IntegrationKey>=sqlx::query_as(&format!("SELECT {KEY_COLUMNS} FROM integration_keys WHERE (? OR site_id=?) AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?"))
+    let mut items:Vec<IntegrationKey>=sqlx::query_as(AssertSqlSafe(format!("SELECT {KEY_COLUMNS} FROM integration_keys WHERE (? OR site_id=?) AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?")))
         .bind(actor.is_admin()).bind(&actor.site_id).bind(cursor).bind(cursor).bind((limit+1) as i64).fetch_all(pool).await?;
     let next_cursor = if items.len() > limit {
         items.truncate(limit);
@@ -235,9 +236,9 @@ pub async fn update_key(
         scopes(s)?;
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let before: IntegrationKey = sqlx::query_as(&format!(
+    let before: IntegrationKey = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {KEY_COLUMNS} FROM integration_keys WHERE id=? AND (? OR site_id=?)"
-    ))
+    )))
     .bind(id)
     .bind(actor.is_admin())
     .bind(&actor.site_id)
@@ -258,9 +259,9 @@ pub async fn update_key(
             .execute(&mut *tx)
             .await?;
     }
-    let item: IntegrationKey = sqlx::query_as(&format!(
+    let item: IntegrationKey = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {KEY_COLUMNS} FROM integration_keys WHERE id=?"
-    ))
+    )))
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;

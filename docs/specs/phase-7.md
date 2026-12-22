@@ -202,7 +202,7 @@ Nouvelles permissions :
     virgule décimale.
   - **Excel** : crate `rust_xlsxwriter` ; vraies dates et nombres, en-têtes figés, filtre
     automatique, largeurs ajustées, montants au format `# ##0,00 €`.
-  - **PDF** : crate `genpdf` avec une police embarquée (Liberation Sans, licence libre). Trois
+  - **PDF** : génération seule avec `pdf-writer` (`pilotage/pdf.rs`) et une police embarquée (Liberation Sans, licence libre). Trois
     modèles :
     - **fiche intervention** : informations, intervenants et temps, pièces consommées et coût,
       compte rendu, lien vers le planning ;

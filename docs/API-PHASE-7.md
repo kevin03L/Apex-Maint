@@ -147,7 +147,7 @@ La surcharge debug `APEX_MAINT_TEST_AUDIT_PURGE_SECONDS` raccourcit la cadence, 
 
 ## Paramètres
 
-GET exige `settings.view`, PUT exige `settings.edit`. PUT accepte une mise à jour partielle des
+GET exige `settings.view`, PUT exige `settings.edit`. La section `smtp` et la modification de `public_base_url` exigent en plus le rôle administrateur : ces réglages décident où partent les liens de réinitialisation. PUT accepte une mise à jour partielle des
 champs éditables ; sa réponse a exactement la même forme que GET.
 
 | Routes GET/PUT | Réponse exacte |

@@ -1,0 +1,55 @@
+{
+  "sites": [
+    { "code site": "ANNEXE", "nom du site": "Site annexe (démonstration)" }
+  ],
+  "zones": [
+    { "code": "AT-PROD", "nom": "Atelier de production" },
+    { "code": "AT-COND", "nom": "Atelier de conditionnement" },
+    { "code": "UTIL", "nom": "Utilités" },
+    { "code": "AT-ANNEXE", "nom": "Atelier annexe", "site": "ANNEXE" }
+  ],
+  "lignes": [
+    { "code ligne": "L-EMB", "nom de la ligne": "Embouteillage", "zone": "AT-PROD", "description": "Remplissage et bouchage" },
+    { "code ligne": "L-PAL", "nom de la ligne": "Palettisation", "zone": "AT-COND", "description": "Encaissage et palettes" },
+    { "code ligne": "L-AIR", "nom de la ligne": "Air comprimé", "zone": "UTIL", "description": "Production d'air" },
+    { "code ligne": "L-ANNEXE", "nom de la ligne": "Ligne annexe", "zone": "AT-ANNEXE", "description": "Atelier du site annexe", "site": "ANNEXE" }
+  ],
+  "emplacements": [
+    { "code emplacement": "MAG", "nom": "Magasin central", "type": "magasin", "parent": "" },
+    { "code emplacement": "MAG-R1", "nom": "Rayonnage 1", "type": "rack", "parent": "MAG" },
+    { "code emplacement": "MAG-B12", "nom": "Bac 12", "type": "bac", "parent": "MAG-R1" }
+  ],
+  "fournisseurs": [
+    { "raison sociale": "Roulements de l'Ouest", "contact": "Service commercial", "email": "commandes@roulements.example", "telephone": "02 00 00 00 01" },
+    { "raison sociale": "Pneumatique Industrielle", "contact": "Accueil", "email": "contact@pneumatique.example", "telephone": "02 00 00 00 02" }
+  ],
+  "equipements": [
+    { "code equipement": "REM-01", "nom": "Remplisseuse", "ligne": "L-EMB", "parent": "", "statut": "En service", "criticite": "critique", "fabricant": "Sidel", "modele": "SF100", "numero de serie": "SF100-4471", "mise en service": "2021-03-15" },
+    { "code equipement": "REM-01-POMPE", "nom": "Pompe de remplissage", "ligne": "L-EMB", "parent": "REM-01", "statut": "En service", "criticite": "haute", "fabricant": "KSB", "modele": "Etanorm", "numero de serie": "ET-9921", "mise en service": "2021-03-15" },
+    { "code equipement": "BOU-01", "nom": "Boucheuse", "ligne": "L-EMB", "parent": "", "statut": "En service", "criticite": "haute", "fabricant": "Arol", "modele": "Euro PK", "numero de serie": "AR-118", "mise en service": "2020-09-01" },
+    { "code equipement": "PAL-01", "nom": "Palettiseur", "ligne": "L-PAL", "parent": "", "statut": "Dégradé", "criticite": "moyenne", "fabricant": "Gebo", "modele": "P90", "numero de serie": "P90-7", "mise en service": "2019-05-20" },
+    { "code equipement": "CMP-01", "nom": "Compresseur à vis", "ligne": "L-AIR", "parent": "", "statut": "En service", "criticite": "critique", "fabricant": "Atlas Copco", "modele": "GA30", "numero de serie": "GA30-552", "mise en service": "2022-01-10" },
+    { "code equipement": "CONV-01", "nom": "Convoyeur annexe", "ligne": "L-ANNEXE", "parent": "", "statut": "En service", "criticite": "moyenne", "fabricant": "Interroll", "modele": "RM83", "numero de serie": "RM83-21", "mise en service": "2023-04-03", "site": "ANNEXE" }
+  ],
+  "pieces": [
+    { "reference": "RLT-6205", "designation": "Roulement 6205-2RS", "categorie": "Roulements", "unite": "pièce", "prix unitaire": "8,40", "fournisseur": "Roulements de l'Ouest", "stock mini": "4", "emplacement": "MAG-B12", "quantite en stock": "12" },
+    { "reference": "JNT-POMPE", "designation": "Garniture mécanique de pompe", "categorie": "Étanchéité", "unite": "pièce", "prix unitaire": "96,00", "fournisseur": "Pneumatique Industrielle", "stock mini": "2", "emplacement": "MAG-R1", "quantite en stock": "1" },
+    { "reference": "FLT-AIR", "designation": "Filtre à air compresseur", "categorie": "Filtration", "unite": "pièce", "prix unitaire": "42,50", "fournisseur": "Pneumatique Industrielle", "stock mini": "2", "emplacement": "MAG-R1", "quantite en stock": "5" }
+  ],
+  "utilisateurs": [
+    { "identifiant": "c.durand", "nom complet": "Camille Durand", "email": "c.durand@usine.example", "role": "technicien" },
+    { "identifiant": "a.bernard", "nom complet": "Alex Bernard", "email": "a.bernard@usine.example", "role": "responsable" },
+    { "identifiant": "s.petit", "nom complet": "Sacha Petit", "email": "s.petit@usine.example", "role": "production" }
+  ],
+  "plans": [
+    { "code gamme": "PM-CMP", "intitule": "Entretien mensuel du compresseur", "code equipement": "CMP-01", "frequence": "mensuel", "prochaine echeance": "2027-01-08", "priorite": "haute", "duree estimee": "60", "instructions": "Contrôler les filtres et le niveau d'huile." },
+    { "code gamme": "PM-REM", "intitule": "Graissage de la remplisseuse", "code equipement": "REM-01", "frequence": "hebdomadaire", "prochaine echeance": "2027-01-04", "priorite": "moyenne", "duree estimee": "30", "instructions": "Graisser les paliers." }
+  ],
+  "interventions": [
+    { "numero": "OT-1001", "objet": "Fuite à la garniture de pompe", "type": "correctif", "priorite": "haute", "statut": "Terminé", "equipement": "REM-01-POMPE", "date creation": "2026-11-03 07:40", "date debut": "2026-11-03 08:00", "date fin": "2026-11-03 10:15", "duree": "135", "technicien": "c.durand", "compte rendu": "Garniture remplacée.", "symptome": "Fuite au sol", "cause": "Garniture usée", "remede": "Remplacement" },
+    { "numero": "OT-1002", "objet": "Bourrage répété du palettiseur", "type": "correctif", "priorite": "moyenne", "statut": "En cours", "equipement": "PAL-01", "date creation": "2026-12-14 13:10", "date debut": "2026-12-14 14:00", "date fin": "", "duree": "", "technicien": "c.durand", "compte rendu": "", "symptome": "Arrêts intempestifs", "cause": "", "remede": "" },
+    { "numero": "OT-1003", "objet": "Bruit anormal sur la boucheuse", "type": "correctif", "priorite": "moyenne", "statut": "Ouvert", "equipement": "BOU-01", "date creation": "2026-12-18 09:00", "date debut": "", "date fin": "", "duree": "", "technicien": "", "compte rendu": "", "symptome": "Claquement", "cause": "", "remede": "" },
+    { "numero": "OT-1004", "objet": "Révision annuelle du compresseur", "type": "préventif", "priorite": "moyenne", "statut": "Terminé", "equipement": "CMP-01", "date creation": "2026-10-05 08:00", "date debut": "2026-10-05 08:30", "date fin": "2026-10-05 12:30", "duree": "240", "technicien": "c.durand", "compte rendu": "Révision faite, filtres changés.", "symptome": "", "cause": "", "remede": "" },
+    { "numero": "OT-2001", "objet": "Bande du convoyeur décentrée", "type": "correctif", "priorite": "basse", "statut": "Ouvert", "equipement": "CONV-01", "date creation": "2026-12-19 10:00", "date debut": "", "date fin": "", "duree": "", "technicien": "", "compte rendu": "", "symptome": "Frottement latéral", "cause": "", "remede": "", "site": "ANNEXE" }
+  ]
+}

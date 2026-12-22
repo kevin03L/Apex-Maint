@@ -114,7 +114,7 @@ async fn stockage_memoire_meme_interface_que_s3() {
         .await
         .unwrap();
     let data =
-        object_store::ObjectStore::get(&*store, &object_store::path::Path::from("2026/10/uuid"))
+        object_store::ObjectStoreExt::get(&*store, &object_store::path::Path::from("2026/10/uuid"))
             .await
             .unwrap()
             .bytes()

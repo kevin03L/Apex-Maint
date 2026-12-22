@@ -127,6 +127,9 @@ fn plafonds_envoi_equivalents_pour_creation_et_version() {
             Some(json!({"allowed_types":["pdf"],"max_size_mb":maximum_documentaire})),
             200,
         );
+        // Plafond effectif publié aux comptes qui déposent sans pouvoir lire les réglages.
+        let limits = call(&s, &resp, "GET", "/api/documents/limits", None, 200);
+        assert_eq!(limits, json!({"max_size_mb":1}));
         let initial = attach(&s, &resp, "equipment", &eq, "notice.pdf", PDF1);
         assert_eq!(initial.status, 201);
         let id = initial.json()["id"].as_str().unwrap().to_string();
@@ -481,6 +484,7 @@ fn documents_versions_telechargement_et_audit() {
     // Toutes les nouvelles routes exigent une session, même avec le jeton de contrôle.
     for path in [
         "/api/documents/search",
+        "/api/documents/limits",
         "/api/settings/storage",
         "/api/settings/documents",
         "/api/settings/labels",

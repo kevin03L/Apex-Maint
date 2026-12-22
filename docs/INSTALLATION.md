@@ -1,5 +1,7 @@
 # Installation d'Apex Maint
 
+La construction exige Rust 1.95 ou plus récent.
+
 Windows : construire avec `packaging/windows/build-installer.ps1` et Inno Setup 6.
 Le service `ApexMaint` utilise LocalService. Les données sont dans `%ProgramData%\Apex Maint`.
 Pour un partage UNC, installer avec `apex-maint service install --account DOMAINE\compte` ;
@@ -14,6 +16,17 @@ Pour les chemins personnalisés, ajouter les droits Unix et une surcharge system
 `apt purge`. L'interface web est installée dans `/usr/share/apex-maint/static`.
 
 À la première connexion : `admin` / `admin123`, changement du mot de passe obligatoire.
+Les variables facultatives du connecteur IA (`APEX_MAINT_LLM_*`) se déclarent pour le service
+(`/etc/apex-maint/environment` sous Linux, registre du service sous Windows) : voir
+[Administration](ADMINISTRATION.md#variables-denvironnement-du-service).
+
+Avant toute mise à niveau, sauvegardez la base et `secret.key` avec la version en place : les
+migrations ne sont pas réversibles. Voir
+[Mise à niveau et retour arrière](ADMINISTRATION.md#mise-à-niveau-et-retour-arrière).
+
+Les paquets embarquent cette documentation et le jeu de démonstration (`docs\demo` sous Windows,
+`/usr/share/doc/apex-maint/demo` sous Linux).
+
 Ne jamais utiliser une base d'exploitation pour les tests.
 
 La signature Windows reste désactivée ; aucune clé de signature n'est livrée.

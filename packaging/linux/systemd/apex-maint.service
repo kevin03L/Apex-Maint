@@ -14,6 +14,9 @@ NotifyAccess=main
 User=apex-maint
 Group=apex-maint
 ExecStart=/usr/bin/apex-maint run --config /etc/apex-maint/apex-maint.toml
+# Variables facultatives (connecteur IA : APEX_MAINT_LLM_*), une par ligne NOM=valeur. Le
+# fichier est lu par systemd ; réservez-le à root (0600) s'il contient une clé d'API.
+EnvironmentFile=-/etc/apex-maint/environment
 
 # Redémarrage après un crash, mais pas en boucle sur une erreur de démarrage
 # (2 usage, 3 configuration invalide, 4 instance déjà active, 5 port indisponible, 6 base inaccessible)

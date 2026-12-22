@@ -2,6 +2,14 @@
 
 use thiserror::Error;
 
+/// Élément qui manque à une clôture : opération de gamme (`operation`) ou champ (`field`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Missing {
+    pub kind: &'static str,
+    pub id: String,
+    pub label: String,
+}
+
 /// Erreur métier d'Apex Maint, portant le code HTTP approprié.
 #[derive(Debug, Error)]
 pub enum MaintError {
@@ -32,6 +40,14 @@ pub enum MaintError {
     #[error("Conflit : {0}")]
     Conflict(String),
 
+    /// Clôture refusée : tout ce qui manque est listé, pour qu'un client hors ligne le fasse corriger.
+    #[error("{message}")]
+    Incomplete {
+        status: u16,
+        message: String,
+        missing: Vec<Missing>,
+    },
+
     #[error("Erreur de base de données : {0}")]
     DatabaseError(String),
 
@@ -57,6 +73,7 @@ impl MaintError {
             Self::Unauthorized(_) => 401,
             Self::BadRequest(_) => 400,
             Self::Conflict(_) => 409,
+            Self::Incomplete { status, .. } => *status,
             Self::DatabaseError(_) => 500,
             Self::Unavailable(_) => 503,
             Self::Internal(_) => 500,

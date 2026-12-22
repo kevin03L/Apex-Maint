@@ -1,9 +1,11 @@
 package fr.apex.maint.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -41,14 +43,18 @@ class SecureStore(context: Context) {
             cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
         } catch (_: Exception) { throw LocalStorageFailure() }
     }
+    // La variante KTX ne renvoie pas le résultat de commit() : il est vérifié ici, l'écriture devant être durable.
+    @SuppressLint("UseKtx")
     @Synchronized fun put(name: String, value: String?) {
-        if (value == null) { prefs.edit().remove(name).commit(); return }
+        if (value == null) { prefs.edit(commit = true) { remove(name) }; return }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(name.toByteArray())
         val encoded = Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
         check(prefs.edit().putString(name, encoded).commit()) { "Enregistrement sécurisé impossible" }
     }
+    // Même raison : l'effacement doit être confirmé avant de poursuivre la déconnexion.
+    @SuppressLint("UseKtx")
     @Synchronized fun clear() { check(prefs.edit().clear().commit()) }
 }
 

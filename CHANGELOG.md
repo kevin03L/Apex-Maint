@@ -6,12 +6,65 @@ Ce journal est reconstitué depuis l’historique Git local. Aucun tag n’est p
 
 ## [Non publié]
 
+## [0.9.0] - 2026-12-22
+
+Version de pré-production. Migrations `0017` (métier), `0018` (import et connecteur IA) et `0019`
+(repli du connecteur), appliquées au premier démarrage et non réversibles : voir
+[MISE-EN-PRODUCTION.md](docs/MISE-EN-PRODUCTION.md). Client Android `0.9.0` (code 2).
+
+- **Sécurité** : SQLite 3.54.1, PDF sans `lopdf`, anti-SSRF et secrets du connecteur IA.
+- **GMAO** : zones, criticité, gammes, diagnostic, coûts, planning, demandes à valider.
+- **Hors ligne** : réouverture sans serveur, conflits corrigeables sur le web et Android.
+- **Import** : reprise depuis une autre GMAO, sites compris, avec simulation et annulation.
+- **Connecteur IA** : facultatif, désactivé par défaut.
+- **PDF** : fiche d'intervention complète en français.
+- **E-mails** : autorités de certification du système et autorité d'entreprise
+  (`APEX_MAINT_SMTP_CA_CERT`), vérification TLS toujours stricte.
 ### Ajouté
 
 - Client Android natif Kotlin / Jetpack Compose pour téléphone et tablette : interventions terrain, déclaration, scan QR, catalogue de pièces et documents (`ac3010b`, 20 octobre 2026).
 - Cache Room, file persistante des opérations terrain et résolution des conflits ; chiffrement local avec Android Keystore et protections des données de session (`ac3010b`, `6ea810d`).
 - Configuration de signature de la version Android release, avec clé conservée hors du dépôt (`8f86cff`, 21 octobre 2026).
 - Présentation GitHub illustrée, bannière SVG, guide de contribution, politique de sécurité et modèles de tickets et de pull requests.
+- Modification des portées d'une clé d'intégration et consultation des erreurs d'un lot dans l'IHM.
+- `GET /api/documents/limits` : l'application Android applique le plafond d'envoi réel au lieu de 1 Mio.
+- Importation depuis une autre GMAO (CSV, XLSX, XLS, JSON) : auto-analyse, simulation, exécution par lots, rejets et annulation ([documentation](docs/IMPORT-ET-IA.md)).
+- Connecteur IA facultatif (Anthropic, OpenAI, Gemini, compatible ou local) pour l'analyse des imports.
+- Zones et ateliers, criticité des équipements, demandes à valider, planning des techniciens, symptôme/cause/remède, causes de panne, coût de main-d'œuvre, gammes d'opérations, réouverture contrôlée et indicateurs de synthèse (migrations 0017 et 0018).
+- Hors ligne (web et Android) : gammes à cocher, diagnostic de clôture, criticité, zones et causes de panne ; clôture refusée conservée, détaillée et corrigeable.
+- Import des sites, et tests sur des exports difficiles (encodages, dates, montants, formules).
+
+### Sécurité
+
+- SQLite embarqué porté en 3.54.1 (RUSTSEC-2026-0459) par le passage à `sqlx` 0.9 (`libsqlite3-sys` 0.40) ; la version minimale de Rust déclarée passe à 1.95. Les bases existantes s'ouvrent sans changement.
+- Connecteur IA : repli vers un autre modèle désactivé par défaut (migration 0019), réseau local sur autorisation du serveur, clé d'environnement réservée à sa destination.
+- Une clé secrète abîmée n'empêche plus le démarrage ; l'instantané hors ligne respecte les droits de consultation.
+- Génération PDF réécrite sans `lopdf` (RUSTSEC-2026-0187) ; `url` 2.5.9.
+- Limite des échecs de connexion par adresse et politique de sécurité du contenu renforcée.
+
+- Le serveur SMTP et l'adresse publique, qui décident où partent les liens de réinitialisation, sont réservés à l'administrateur.
+- Derrière un proxy de confiance, l'adresse du client n'est plus lue dans la partie de `X-Forwarded-For` que celui-ci peut forger.
+- Dépendances vulnérables mises à jour : `zip`, `lettre`, `object_store`, `calamine`, `rustls-webpki`, `serde_json`, entre autres.
+
+### Corrigé (revue de pré-production)
+
+- L'application web se rouvre sans réseau ou sans serveur (24 h après la dernière connexion), envoie la file avant de reprendre un instantané, et traite un serveur injoignable comme une coupure.
+- Fiche PDF d'intervention refaite en français avec gamme, diagnostic et coûts ; les coûts exigent le droit de voir le stock.
+- Impression des étiquettes limitée à une seule page.
+- Jeton de réinitialisation effacé de la file d'e-mails après envoi ou expiration.
+- Sauvegarde : avertissement sans `secret.key`, clé jamais copiée en clair sans nécessité, confirmation de restauration possible avec `--password-file -`.
+- Import : technicien reconnu par son adresse de courriel, alias de colonnes étendus.
+- Une réponse « 200 » illisible (portail d'accès, proxy) effaçait la saisie hors ligne de la file.
+- Après une version périmée, renvoyer une saisie bloquait les envois suivants de la même intervention.
+- Import : dates jour/mois contradictoires, montants à virgule de milliers, numéros de ligne des rejets et formules précédées d'espaces.
+- Une sauvegarde de plus de 512 Mio pouvait être créée mais pas restaurée.
+- Une intervention supprimée sur le serveur bloquait la file hors ligne (web et Android).
+- L'abandon d'une déclaration hors ligne retire aussi les opérations qui en dépendent.
+- La modification d'un équipement ne propose plus ses descendants comme parent.
+- Sans échéance due, le respect du préventif n'est plus affiché à 0 %.
+- Icônes d'en-tête des boutons et des plannings d'un équipement.
+- La clôture avec saisie de « votre temps » échouait pour un intervenant non affecté.
+- Code web mort supprimé (écran des phases à venir, champs d'état, styles et icônes inutilisés).
 
 ### Modifié
 

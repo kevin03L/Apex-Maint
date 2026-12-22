@@ -157,6 +157,7 @@ Dans ce tableau, `[Document]`, `[Version]` et `[Storage]` désignent des tableau
 | `GET /api/documents?entity_type=&entity_id=` | 200, `[Document]`, catégorie puis titre puis id ; deux paramètres obligatoires |
 | `POST /api/documents` | 201, `Document` ; multipart `entity_type`, `entity_id`, `title`, `category?`, `description?`, `file` |
 | `GET /api/documents/search?q=&entity_type=&category=&site_id=&cursor=&limit=` | 200, `{"items":[Document],"next_cursor":null}` ou curseur chaîne ; tri par id croissant, limite 50 par défaut, bornée à 1–100 |
+| `GET /api/documents/limits` | 200, `{"max_size_mb":n}` : plafond effectif d'un envoi ; droit `documents.create` |
 | `GET /api/documents/{id}` | 200, `Document` |
 | `PATCH /api/documents/{id}` | 200, `Document` ; JSON partiel `title`, `category`, `description` |
 | `DELETE /api/documents/{id}` | 204, aucun corps |

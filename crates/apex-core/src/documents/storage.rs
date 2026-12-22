@@ -1,4 +1,6 @@
 //! Stockages historiques : dossier et S3, secrets chiffrés au repos.
+use object_store::ObjectStoreExt as _;
+use sqlx::AssertSqlSafe;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -60,7 +62,12 @@ impl FileStore {
             .collect())
     }
     pub fn decrypt(&self, encrypted: &str) -> Result<String, MaintError> {
-        let invalid = || MaintError::Internal("Secret chiffré invalide".into());
+        // Message affiché tel quel : la clé secrète du serveur a pu être remplacée ou perdue.
+        let invalid = || {
+            MaintError::Conflict(
+                "Secret enregistré illisible avec la clé secrète actuelle : ressaisissez-le".into(),
+            )
+        };
         if encrypted.len() < 56 || !encrypted.len().is_multiple_of(2) || !encrypted.is_ascii() {
             return Err(invalid());
         }
@@ -221,7 +228,7 @@ async fn read_backend(
     conn: &mut SqliteConnection,
     id: Option<&str>,
 ) -> Result<StorageBackend, MaintError> {
-    sqlx::query_as(&format!("SELECT {COLUMNS} FROM storage_backends WHERE deleted_at IS NULL AND ((? IS NULL AND is_active=1) OR id=?)"))
+    sqlx::query_as(AssertSqlSafe(format!("SELECT {COLUMNS} FROM storage_backends WHERE deleted_at IS NULL AND ((? IS NULL AND is_active=1) OR id=?)")))
         .bind(id).bind(id).fetch_optional(conn).await?.ok_or_else(|| MaintError::NotFound("Stockage".into()))
 }
 pub async fn list_storage(
@@ -229,9 +236,9 @@ pub async fn list_storage(
     actor: &Actor,
 ) -> Result<Vec<StorageBackend>, MaintError> {
     actor.require_permission(Permission::SettingsView)?;
-    Ok(sqlx::query_as(&format!(
+    Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends WHERE deleted_at IS NULL ORDER BY created_at,id"
-    ))
+    )))
     .fetch_all(pool)
     .await?)
 }

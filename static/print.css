@@ -13,22 +13,25 @@
 @media print {
   /* Masquage de tous les composants de l'IHM web */
   header.top,
-  nav#mainNav,
-  footer.status,
-  .nav-backdrop,
-  .auth-overlay,
-  .modal-backdrop,
-  .toast-box,
-  .toolbar,
-  .btn,
-  .labels-toolbar,
-  .print-hide,
-  .detail-nav-bar {
+nav#mainNav,
+footer.status,
+.nav-backdrop,
+.auth-overlay,
+.modal-backdrop,
+.toast-box,
+.toolbar,
+.btn,
+.labels-toolbar,
+.detail-nav-bar {
     display: none !important;
   }
 
   /* Réinitialisation de la page et du corps pour impression pleine feuille */
   html, body {
+    /* La grille plein écran de l'IHM couperait l'impression à la première page. */
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -51,12 +54,6 @@
     padding: 0 !important;
     box-shadow: none !important;
     background: transparent !important;
-  }
-
-  .labels-print-area {
-    margin: 0 !important;
-    padding: 0 !important;
-    box-shadow: none !important;
   }
 
   /* Planche thermique ou feuille unitaire */

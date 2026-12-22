@@ -257,6 +257,111 @@ test('Les PATCH dépendants restent bloqués par une modification concurrente r�
   }
 });
 
+test('Une intervention supprimée sur le serveur (404) ne bloque pas le reste de la file', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  await offline.saveSnapshot({ full: true, interventions: [{ id: 'partie' }, { id: 'presente' }] }, 'a', 'site', db);
+  await offline.localTakeIntervention('partie', 'a', 'site', db);
+  await offline.localPatchIntervention('presente', { description: 'Diagnostic' }, 'a', 'site', db);
+  const report = await offline.syncOutbox(async url => url.includes('partie')
+    ? { status: 404, json: async () => ({ message: 'Intervention introuvable' }) }
+    : { status: 200, json: async () => ({ id: 'presente' }) }, 'a', 'site', db);
+  assert.equal(report.conflicts, 1);
+  assert.equal(report.sent, 1);
+  assert.equal(report.stoppedReason, null);
+  assert.equal((await offline.getConflictOperations(db))[0].error_status, 404);
+});
+
+test('Abandonner une déclaration retire ses dépendances et l’intervention provisoire', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  const parent = await offline.localCreateIntervention({ title: 'Panne' }, 'a', 'site', db);
+  const child = await offline.localCreateIntervention({ title: 'Sous-tâche', parent_id: parent.id }, 'a', 'site', db);
+  await offline.localTakeIntervention(child.id, 'a', 'site', db);
+  await offline.localCreateIntervention({ title: 'Autre' }, 'a', 'site', db);
+  const [first] = (await offline.getAllOperations(db)).filter(op => op.temp_id === parent.id);
+  await offline.abandonOperation(first.id, db);
+  assert.deepEqual((await offline.getAllOperations(db)).map(op => op.body.title), ['Autre']);
+  assert.equal(await offline.getSnapshotItem('interventions', parent.id, db), null);
+  assert.equal(await offline.getSnapshotItem('interventions', child.id, db), null);
+});
+
+test('H1. Une clôture refusée garde la saisie et l’intervention reste à clôturer', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  await offline.saveSnapshot({
+    full: true,
+    interventions: [{ id: 'I1', site_id: 'site', status: 'in_progress', updated_at: 'v1',
+      checklist: [{ id: 'C1', label: 'Consigner', required: true, done_at: null }] }]
+  }, 'tech', 'site', db);
+  await offline.localCompleteIntervention('I1', {
+    solution_report: 'Réparé', symptom: 'Bruit', checklist: [{ id: 'C1', done: false }]
+  }, 'tech', 'site', db);
+  const refusal = { message: 'Conflit', code: 'completion_incomplete',
+    missing: [{ kind: 'operation', id: 'C1', label: 'Consigner' }] };
+  const report = await offline.syncOutbox(
+    async () => ({ status: 409, json: async () => refusal }), 'tech', 'site', db);
+  assert.equal(report.conflicts, 1);
+  const [conflict] = await offline.getConflictOperations(db);
+  assert.equal(conflict.body.solution_report, 'Réparé');
+  assert.equal(conflict.body.symptom, 'Bruit');
+  assert.deepEqual(conflict.conflict_data.missing, refusal.missing);
+  assert.equal((await offline.getSnapshotItem('interventions', 'I1', db)).status, 'in_progress');
+
+  // La correction repart sous une nouvelle clé, précédée de la saisie de temps.
+  await offline.replaceOperation(conflict.id, {
+    body: { ...conflict.body, checklist: [{ id: 'C1', done: true }] }, if_unmodified_since: null
+  }, [{ type: 'record_time', url: '/api/interventions/I1/technicians/tech/time', method: 'PUT',
+    body: { duration_minutes: 30 } }], db);
+  const operations = await offline.getAllOperations(db);
+  assert.deepEqual(operations.map(op => op.type), ['record_time', 'complete_intervention']);
+  assert.ok(operations.every(op => op.status === 'pending' && op.id !== conflict.id));
+  assert.equal(operations[1].body.solution_report, 'Réparé');
+});
+
+test('H2. Une opération cochée hors ligne est gardée et envoyée avant la clôture', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  await offline.saveSnapshot({
+    full: true,
+    interventions: [{ id: 'I1', site_id: 'site', status: 'in_progress', updated_at: 'v1',
+      checklist: [{ id: 'C1', label: 'Graisser', required: false, done_at: null }] }]
+  }, 'tech', 'site', db);
+  await offline.localCheckItem('I1', 'C1', true, 'tech', 'site', db);
+  const item = await offline.getSnapshotItem('interventions', 'I1', db);
+  assert.ok(item.checklist[0].done_at);
+  const [operation] = await offline.getAllOperations(db);
+  assert.equal(operation.method, 'PUT');
+  assert.equal(operation.url, '/api/interventions/I1/checklist/C1');
+  assert.deepEqual(operation.body, { done: true, note: null });
+  await assert.rejects(offline.localCheckItem('I1', 'inconnue', true, 'tech', 'site', db));
+});
+
+test('H3. Une réponse 200 illisible garde l’opération en file', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  await offline.localCompleteIntervention('I1', { solution_report: 'Réparé' }, 'tech', 'site', db);
+  const portal = async () => ({ status: 200, json: async () => { throw new SyntaxError('HTML'); } });
+  const [first, second] = [offline.syncOutbox(portal, 'tech', 'site', db), offline.syncOutbox(portal, 'tech', 'site', db)];
+  assert.equal(first, second);
+  assert.equal((await first).stoppedReason, 'INVALID_RESPONSE');
+  assert.equal((await offline.getPendingOperations(db)).length, 1);
+});
+
+test('H4. Renvoyer sur la version actuelle libère aussi les envois suivants', async () => {
+  const db = createMockIndexedDB();
+  offline.setOfflineDBInstance(null);
+  for (const [id, type] of [['a', 'record_time'], ['b', 'complete_intervention']]) {
+    await offline.enqueueOperation({ id, type, url: '/', depends_on: 'I1', if_unmodified_since: 'v1',
+      created_at: `2026-10-18T10:00:0${id === 'a' ? 0 : 1}.000Z` }, db);
+  }
+  await offline.markOperationConflict('a', 'Modifiée', 412, null, db);
+  await offline.replaceOperation('a', { if_unmodified_since: null }, [], db);
+  const operations = await offline.getPendingOperations(db);
+  assert.deepEqual(operations.map(op => [op.type, op.if_unmodified_since]),
+    [['record_time', null], ['complete_intervention', null]]);
+});
+
 function createMockIndexedDB(onRead = () => {}) {
   const stores = new Map();
 

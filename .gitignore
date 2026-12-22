@@ -31,3 +31,7 @@ signature-metadata*.json
 /android/**/*.jks
 /android/**/*.keystore
 /android/.verification/
+
+# Clé de chiffrement du serveur et ses copies
+secret.key
+secret.key.*

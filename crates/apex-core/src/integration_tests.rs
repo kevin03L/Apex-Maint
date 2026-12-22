@@ -210,6 +210,7 @@ async fn ingestion_compteurs_seuil_reset_espacement_et_idempotence() {
         &pool,
         &admin,
         CreateEquipment {
+            criticality: None,
             site_id: Some("site-a".into()),
             code: "EQ-SUP-01".into(),
             name: "Machine d'essai".into(),
@@ -490,6 +491,7 @@ async fn ingestion_statuts_rapprochement_historique_html_et_peremption() {
         &pool,
         &admin,
         CreateEquipment {
+            criticality: None,
             site_id: Some("site-a".into()),
             code: "EQ-STATUS-01".into(),
             name: "Ligne assemblage".into(),
@@ -521,6 +523,7 @@ async fn ingestion_statuts_rapprochement_historique_html_et_peremption() {
         &pool,
         &admin,
         CreateEquipment {
+            criticality: None,
             site_id: Some("site-a".into()),
             code: "EQ-BY-CODE".into(),
             name: "Machine secondaire".into(),

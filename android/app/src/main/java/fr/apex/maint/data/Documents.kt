@@ -7,7 +7,7 @@ import android.provider.OpenableColumns
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import androidx.core.content.FileProvider
 import java.io.File
 
@@ -15,12 +15,15 @@ class Documents(private val context: Context, private val api: () -> MaintApi) {
     private val temporary = TemporaryFiles(context.cacheDir)
     fun claimPhoto(uri: Uri): Uri = Uri.fromFile(temporary.claimPhoto(requireNotNull(uri.lastPathSegment)))
     fun deletePhoto(uri: Uri) { context.contentResolver.delete(uri, null, null) }
-    // Les deux plafonds serveur ont un minimum de 1 Mio, mais seul le plafond documentaire
-    // est exposé aux comptes settings.view. Ce client utilise le minimum sûr pour tous.
-    val limit = 1024L * 1024
     suspend fun upload(actor: Actor, interventionId: String, uri: Uri, photo: Boolean) {
         require(actor.can("documents.create")) { "Ajout de documents non autorisé" }
         require(!interventionId.startsWith("temp_")) { "Synchronisez d’abord l’intervention" }
+        val maximum = requireNotNull(api().get("api/documents/limits").checked().objectOrEmpty().text("max_size_mb")?.toLongOrNull()) {
+            "Limite d’envoi indisponible"
+        }
+        val limit = maximum * 1024 * 1024
+        // Une photo brute peut dépasser la limite avant sa réduction.
+        val rawLimit = if (photo) maxOf(limit, 30L * 1024 * 1024) else limit
         val resolver = context.contentResolver
         val name = if (photo) "photo.jpg" else documentFile { resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
@@ -35,7 +38,7 @@ class Documents(private val context: Context, private val api: () -> MaintApi) {
                     while (true) {
                         val count = input.read(buffer); if (count < 0) break
                         size += count
-                        require(size <= if (photo) 20 * limit else limit) { "Le fichier dépasse la limite mobile" }
+                        require(size <= rawLimit) { "Le fichier dépasse la limite de $maximum Mio" }
                         output.write(buffer, 0, count)
                     }
                 } }
@@ -64,7 +67,7 @@ class Documents(private val context: Context, private val api: () -> MaintApi) {
                     try { file.outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 80, it) } }
                     finally { if (upright !== bitmap) upright.recycle(); bitmap.recycle() }
                 }
-                require(file.length() <= limit) { "Le document dépasse la limite mobile de 1 Mio" }
+                require(file.length() <= limit) { "Le document dépasse la limite de $maximum Mio" }
             }
             val mime = if (photo) "image/jpeg" else documentFile { resolver.getType(uri) } ?: "application/octet-stream"
             val multipart = DocumentUpload.body(file, interventionId, safeName, mime, photo)

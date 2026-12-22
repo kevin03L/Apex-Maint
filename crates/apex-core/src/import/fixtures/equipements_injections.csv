@@ -1,0 +1,6 @@
+code;nom;parent;=Titre piégé
+=CMD|' /C calc'!A0;+33 1 23;ABSENT;@SUM(1)
+X2;-2+3;ABSENT;"	=1+1"
+X3;"  =1+1";ABSENT;＝2+2
+X4;"
+=3+3";ABSENT;sain

@@ -151,7 +151,7 @@ Mêmes versions que Supervision pour faciliter le partage de code ; montées de 
 | Besoin | Crate | Remarque |
 |---|---|---|
 | HTTP | `axum` 0.7, `tower-http` 0.5 | comme Supervision ; limites de taille par route |
-| Base | `sqlx` 0.8 (`sqlite`, `macros`, `chrono`, `migrate`) | WAL, `foreign_keys=ON`, `busy_timeout`, transactions `BEGIN IMMEDIATE` pour le stock |
+| Base | `sqlx` 0.9 (`sqlite-bundled`, `sqlite-unlock-notify`, `macros`, `chrono`, `migrate`) | WAL, `foreign_keys=ON`, `busy_timeout`, transactions `BEGIN IMMEDIATE` pour le stock |
 | Auth | `argon2`, `sha2`, `rand` | sessions maison comme Supervision (pas de `tower-sessions`) |
 | Sérialisation, config | `serde`, `serde_json`, `toml` | |
 | Erreurs | `thiserror` dans les crates, `anyhow` au besoin dans les binaires | |

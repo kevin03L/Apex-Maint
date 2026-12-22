@@ -7,6 +7,7 @@
 //! et le suivi des temps par technicien conformément aux décisions du 2026-10-18.
 
 use crate::domain::site::{resolve_site_id_for_create, resolve_site_id_for_query, SitePolicy};
+use sqlx::AssertSqlSafe;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -16,6 +17,7 @@ use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use crate::{
     domain::pagination::Cursor,
     domain::sql::{ensure_site_exists, like_pattern, validate_limit},
+    error::Missing,
     referentiel::{NamedRef, PatchField},
     store::{self, Audit},
     Actor, MaintError, Permission, Role,
@@ -377,6 +379,19 @@ pub struct Intervention {
     pub technicians: Vec<AssignedTechnician>,
     pub sub_interventions_count: i64,
     pub documents_count: i64,
+    /// « pending » : demande d'intervention à qualifier.
+    pub approval: String,
+    pub planned_start: Option<String>,
+    pub planned_minutes: Option<i64>,
+    pub symptom: Option<String>,
+    pub cause: Option<String>,
+    pub remedy: Option<String>,
+    pub failure_cause_id: Option<String>,
+    pub failure_cause_label: Option<String>,
+    pub parts_cost_cents: i64,
+    pub labor_cost_cents: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_interventions: Option<Vec<Intervention>>,
     /// Planning préventif d'origine `{id, code, title}` (fiche détaillée, intervention générée).
@@ -406,6 +421,8 @@ pub struct CreateIntervention {
     pub duration_minutes: Option<i64>,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    pub planned_start: Option<String>,
+    pub planned_minutes: Option<i64>,
 }
 
 /// Corps de requête pour la mise à jour partielle (PATCH).
@@ -418,6 +435,18 @@ pub struct UpdateIntervention {
     pub solution_report: PatchField<String>,
     pub priority: Option<String>,
     pub machine_state: Option<String>,
+    #[serde(default)]
+    pub planned_start: PatchField<String>,
+    #[serde(default)]
+    pub planned_minutes: PatchField<i64>,
+    #[serde(default)]
+    pub symptom: PatchField<String>,
+    #[serde(default)]
+    pub cause: PatchField<String>,
+    #[serde(default)]
+    pub remedy: PatchField<String>,
+    #[serde(default)]
+    pub failure_cause_id: PatchField<String>,
 }
 
 /// Corps de prise en charge (/take).
@@ -432,6 +461,13 @@ pub struct CompleteIntervention {
     pub solution_report: String,
     pub completed_at: Option<String>,
     pub final_equipment_status: Option<String>,
+    pub symptom: Option<String>,
+    pub cause: Option<String>,
+    pub remedy: Option<String>,
+    pub failure_cause_id: Option<String>,
+    /// Gamme cochée avec la clôture : un client hors ligne envoie tout en une seule requête.
+    #[serde(default)]
+    pub checklist: Vec<crate::metier::CheckEntry>,
 }
 
 /// Corps d'annulation (/cancel).
@@ -506,6 +542,16 @@ pub(crate) struct RawInterventionRow {
     pub(crate) parent_title: Option<String>,
     pub(crate) sub_interventions_count: i64,
     pub(crate) documents_count: i64,
+    pub(crate) approval: String,
+    pub(crate) planned_start: Option<String>,
+    pub(crate) planned_minutes: Option<i64>,
+    pub(crate) symptom: Option<String>,
+    pub(crate) cause: Option<String>,
+    pub(crate) remedy: Option<String>,
+    pub(crate) failure_cause_id: Option<String>,
+    pub(crate) failure_cause_label: Option<String>,
+    pub(crate) parts_cost_cents: i64,
+    pub(crate) labor_cost_cents: i64,
 }
 
 #[derive(Debug, FromRow)]
@@ -552,7 +598,17 @@ const INTERVENTION_SELECT_FIELDS: &str = r#"i.id,
             p.code AS parent_code,
             p.title AS parent_title,
             (SELECT count(*) FROM interventions sub WHERE sub.parent_id = i.id AND sub.deleted_at IS NULL) AS sub_interventions_count,
-            (SELECT count(*) FROM documents d WHERE d.site_id=i.site_id AND d.entity_type='intervention' AND d.entity_id=i.id AND d.deleted_at IS NULL) AS documents_count"#;
+            (SELECT count(*) FROM documents d WHERE d.site_id=i.site_id AND d.entity_type='intervention' AND d.entity_id=i.id AND d.deleted_at IS NULL) AS documents_count,
+            i.approval,
+            i.planned_start,
+            i.planned_minutes,
+            i.symptom,
+            i.cause,
+            i.remedy,
+            i.failure_cause_id,
+            (SELECT fc.label FROM failure_causes fc WHERE fc.id = i.failure_cause_id) AS failure_cause_label,
+            (SELECT COALESCE(sum(ip.quantity*ip.unit_price_cents),0) FROM intervention_parts ip WHERE ip.intervention_id=i.id AND ip.deleted_at IS NULL) AS parts_cost_cents,
+            (SELECT CAST(COALESCE(sum(t.duration_minutes*COALESCE(t.hourly_rate_cents,0)),0)/60 AS INTEGER) FROM intervention_technicians t WHERE t.intervention_id=i.id) AS labor_cost_cents"#;
 const INTERVENTION_FROM_JOINS: &str = r#"FROM interventions i
 LEFT JOIN equipments eq ON eq.id = i.equipment_id
         LEFT JOIN users u_rep ON u_rep.id = i.reported_by_id
@@ -746,7 +802,7 @@ pub async fn get_intervention(
 
     // Sous-interventions directes
     let sub_rows: Vec<RawInterventionRow> = sqlx::query_as(
-        &format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.parent_id = ? AND i.deleted_at IS NULL ORDER BY i.created_at DESC, i.id DESC"),
+        AssertSqlSafe(format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.parent_id = ? AND i.deleted_at IS NULL ORDER BY i.created_at DESC, i.id DESC")),
     )
     .bind(id)
     .fetch_all(pool)
@@ -764,6 +820,8 @@ pub async fn get_intervention(
         .collect();
 
     let mut intervention = assemble_intervention(raw, technicians, Some(sub_interventions));
+
+    intervention.checklist = Some(crate::metier::checklist_json(pool, id).await?);
 
     // Lien vers le planning préventif d'origine (phase 5)
     let link: Option<PlanLinkRow> = sqlx::query_as(
@@ -801,7 +859,7 @@ pub async fn list_sub_interventions(
     drop(conn);
 
     let sub_rows: Vec<RawInterventionRow> = sqlx::query_as(
-        &format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.parent_id = ? AND i.deleted_at IS NULL ORDER BY i.created_at DESC, i.id DESC"),
+        AssertSqlSafe(format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.parent_id = ? AND i.deleted_at IS NULL ORDER BY i.created_at DESC, i.id DESC")),
     )
     .bind(parent_id)
     .fetch_all(pool)
@@ -1053,6 +1111,29 @@ pub async fn create_intervention(
         }
     }
 
+    // Sans droit de modification, la saisie est une demande d'intervention à qualifier.
+    let approval = if actor.can(Permission::InterventionsEdit) {
+        "approved"
+    } else {
+        "pending"
+    };
+    let planned_start = normalize_date(input.planned_start, "planned_start")?;
+    let planned_minutes = check_planned_minutes(input.planned_minutes)?;
+    if approval == "pending" && (planned_start.is_some() || planned_minutes.is_some()) {
+        return Err(MaintError::Forbidden(
+            "La planification est réservée à la maintenance".into(),
+        ));
+    }
+    sqlx::query(
+        "UPDATE interventions SET approval = ?, planned_start = ?, planned_minutes = ? WHERE id = ?",
+    )
+    .bind(approval)
+    .bind(&planned_start)
+    .bind(planned_minutes)
+    .bind(&intervention_id)
+    .execute(&mut *tx)
+    .await?;
+
     crate::pilotage::notifications::intervention(&mut tx, actor, &intervention_id, true).await?;
     let created = fetch_single_intervention_with_conn(&mut tx, &intervention_id).await?;
 
@@ -1103,6 +1184,7 @@ pub async fn take_intervention(
 
     let cur_status = InterventionStatus::parse(&current.status)?;
     check_transition(cur_status, InterventionStatus::InProgress)?;
+    approve_on_action(&mut tx, actor, id, &current.approval).await?;
 
     let now = store::now();
 
@@ -1210,12 +1292,31 @@ pub async fn complete_intervention(
 
     let cur_status = InterventionStatus::parse(&current.status)?;
     check_transition(cur_status, InterventionStatus::Completed)?;
+    approve_on_action(&mut tx, actor, id, &current.approval).await?;
+    // Appliquée avant le contrôle ; un refus annule la transaction, donc ces coches aussi.
+    for entry in &input.checklist {
+        crate::metier::apply_check_item(&mut tx, actor, id, entry).await?;
+    }
+
+    // Tout ce qui manque est signalé d'un coup, pour être corrigé en une fois.
+    let mut missing: Vec<Missing> = sqlx::query_as::<_, (String, String)>(
+        "SELECT id,label FROM intervention_checklist WHERE intervention_id = ? AND required = 1 AND done_at IS NULL AND deleted_at IS NULL ORDER BY position,id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|(id, label)| Missing { kind: "operation", id, label })
+    .collect();
+    let pending_operations = missing.len();
 
     let solution_report = input.solution_report.trim().to_string();
     if solution_report.is_empty() {
-        return Err(MaintError::BadRequest(
-            "Le compte-rendu d'intervention est obligatoire".into(),
-        ));
+        missing.push(Missing {
+            kind: "field",
+            id: "solution_report".into(),
+            label: "Compte-rendu d'intervention".into(),
+        });
     }
 
     // Décision du 2026-10-18 : la clôture exige qu'au moins un technicien assigné ait un temps renseigné
@@ -1225,11 +1326,30 @@ pub async fn complete_intervention(
     .bind(id)
     .fetch_one(&mut *tx)
     .await?;
-
     if tech_with_time == 0 {
-        return Err(MaintError::BadRequest(
-            "Au moins un technicien assigné doit avoir saisi son temps avant la clôture".into(),
-        ));
+        missing.push(Missing {
+            kind: "field",
+            id: "duration_minutes".into(),
+            label: "Temps passé d'au moins un technicien assigné".into(),
+        });
+    }
+
+    if !missing.is_empty() {
+        let (status, message) = if pending_operations > 0 {
+            (409, format!("Conflit : {pending_operations} opération(s) obligatoire(s) de la gamme restent à cocher"))
+        } else if solution_report.is_empty() {
+            (
+                400,
+                "Requête invalide : Le compte-rendu d'intervention est obligatoire".to_string(),
+            )
+        } else {
+            (400, "Requête invalide : Au moins un technicien assigné doit avoir saisi son temps avant la clôture".to_string())
+        };
+        return Err(MaintError::Incomplete {
+            status,
+            message,
+            missing,
+        });
     }
 
     // Garde-fou §2.2 : aucune sous-intervention active non terminée
@@ -1271,6 +1391,22 @@ pub async fn complete_intervention(
     .bind(&started_at)
     .bind(&completed_at)
     .bind(&now)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    let symptom = clean_opt_string(input.symptom, 1024, "Le symptôme")?;
+    let cause = clean_opt_string(input.cause, 1024, "La cause")?;
+    let remedy = clean_opt_string(input.remedy, 2048, "Le remède")?;
+    let failure_cause_id = clean_opt_id(input.failure_cause_id);
+    check_failure_cause(&mut tx, &current.site_id, failure_cause_id.as_deref()).await?;
+    sqlx::query(
+        "UPDATE interventions SET symptom = COALESCE(?, symptom), cause = COALESCE(?, cause), remedy = COALESCE(?, remedy), failure_cause_id = COALESCE(?, failure_cause_id) WHERE id = ?",
+    )
+    .bind(symptom)
+    .bind(cause)
+    .bind(remedy)
+    .bind(failure_cause_id)
     .bind(id)
     .execute(&mut *tx)
     .await?;
@@ -1457,7 +1593,56 @@ pub async fn update_intervention(
         PatchField::Value(value) => clean_opt_string(Some(value), 16384, "Le compte rendu")?,
     };
 
+    let planned_start = match input.planned_start {
+        PatchField::Absent => current.planned_start.clone(),
+        PatchField::Null => None,
+        PatchField::Value(v) => normalize_date(Some(v), "planned_start")?,
+    };
+    let planned_minutes = match input.planned_minutes {
+        PatchField::Absent => current.planned_minutes,
+        PatchField::Null => None,
+        PatchField::Value(v) => check_planned_minutes(Some(v))?,
+    };
+    if current.approval == "pending"
+        && (planned_start != current.planned_start || planned_minutes != current.planned_minutes)
+    {
+        return Err(MaintError::Conflict(
+            "Qualifiez la demande avant de la planifier".into(),
+        ));
+    }
+    let text = |field: PatchField<String>, old: &Option<String>, max: usize, label: &str| {
+        Ok::<_, MaintError>(match field {
+            PatchField::Absent => old.clone(),
+            PatchField::Null => None,
+            PatchField::Value(v) => clean_opt_string(Some(v), max, label)?,
+        })
+    };
+    let symptom = text(input.symptom, &current.symptom, 1024, "Le symptôme")?;
+    let cause = text(input.cause, &current.cause, 1024, "La cause")?;
+    let remedy = text(input.remedy, &current.remedy, 2048, "Le remède")?;
+    let failure_cause_id = match input.failure_cause_id {
+        PatchField::Absent => current.failure_cause_id.clone(),
+        PatchField::Null => None,
+        PatchField::Value(v) => clean_opt_id(Some(v)),
+    };
+    if failure_cause_id != current.failure_cause_id {
+        check_failure_cause(&mut tx, &current.site_id, failure_cause_id.as_deref()).await?;
+    }
+
     let now = store::now();
+
+    sqlx::query(
+        "UPDATE interventions SET planned_start = ?, planned_minutes = ?, symptom = ?, cause = ?, remedy = ?, failure_cause_id = ? WHERE id = ?",
+    )
+    .bind(&planned_start)
+    .bind(planned_minutes)
+    .bind(&symptom)
+    .bind(&cause)
+    .bind(&remedy)
+    .bind(&failure_cause_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
 
     sqlx::query(
         "UPDATE interventions SET title = ?, description = ?, priority = ?, machine_state = ?, solution_report = ?, updated_at = ? WHERE id = ?",
@@ -2002,7 +2187,7 @@ pub(crate) async fn scoped_intervention_raw(
     id: &str,
 ) -> Result<RawInterventionRow, MaintError> {
     let row: Option<RawInterventionRow> = sqlx::query_as(
-        &format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.id = ? AND i.deleted_at IS NULL AND (? OR i.site_id = ?)"),
+        AssertSqlSafe(format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.id = ? AND i.deleted_at IS NULL AND (? OR i.site_id = ?)")),
     )
     .bind(id)
     .bind(actor.is_admin())
@@ -2019,7 +2204,7 @@ pub(crate) async fn fetch_single_intervention_with_conn(
     id: &str,
 ) -> Result<Intervention, MaintError> {
     let raw: RawInterventionRow = sqlx::query_as(
-        &format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.id = ? AND i.deleted_at IS NULL"),
+        AssertSqlSafe(format!("SELECT {INTERVENTION_SELECT_FIELDS} {INTERVENTION_FROM_JOINS} WHERE i.id = ? AND i.deleted_at IS NULL")),
     )
     .bind(id)
     .fetch_one(&mut *conn)
@@ -2147,6 +2332,60 @@ async fn fetch_technicians_for_interventions(
 }
 
 /// Assemble une intervention à partir de sa ligne brute et de ses relations.
+fn check_planned_minutes(value: Option<i64>) -> Result<Option<i64>, MaintError> {
+    if value.is_some_and(|v| !(0..=525_600).contains(&v)) {
+        return Err(MaintError::BadRequest("Durée prévue invalide".into()));
+    }
+    Ok(value)
+}
+
+async fn check_failure_cause(
+    conn: &mut SqliteConnection,
+    site_id: &str,
+    cause_id: Option<&str>,
+) -> Result<(), MaintError> {
+    let Some(cause_id) = cause_id else {
+        return Ok(());
+    };
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM failure_causes WHERE id = ? AND site_id = ? AND deleted_at IS NULL)",
+    )
+    .bind(cause_id)
+    .bind(site_id)
+    .fetch_one(conn)
+    .await?;
+    if exists {
+        Ok(())
+    } else {
+        Err(MaintError::BadRequest(
+            "Cause de panne introuvable sur ce site".into(),
+        ))
+    }
+}
+
+/// Une demande à qualifier n'est prise en charge ou clôturée que par la maintenance
+/// (administrateur ou responsable), dont l'action vaut alors validation.
+async fn approve_on_action(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    id: &str,
+    approval: &str,
+) -> Result<(), MaintError> {
+    if approval != "pending" {
+        return Ok(());
+    }
+    if !matches!(actor.role, Role::Admin | Role::Responsable) {
+        return Err(MaintError::Conflict(
+            "Cette demande doit d'abord être validée par un responsable".into(),
+        ));
+    }
+    sqlx::query("UPDATE interventions SET approval = 'approved' WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 fn assemble_intervention(
     r: RawInterventionRow,
     technicians: Vec<AssignedTechnician>,
@@ -2193,6 +2432,17 @@ fn assemble_intervention(
         cancelled_at: r.cancelled_at,
         cancelled_by_id: r.cancelled_by_id,
         cancel_reason: r.cancel_reason,
+        approval: r.approval,
+        planned_start: r.planned_start,
+        planned_minutes: r.planned_minutes,
+        symptom: r.symptom,
+        cause: r.cause,
+        remedy: r.remedy,
+        failure_cause_id: r.failure_cause_id,
+        failure_cause_label: r.failure_cause_label,
+        parts_cost_cents: r.parts_cost_cents,
+        labor_cost_cents: r.labor_cost_cents,
+        checklist: None,
         created_at: r.created_at,
         updated_at: r.updated_at,
         equipment,

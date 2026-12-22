@@ -2,6 +2,7 @@
 use crate::{store, Actor, MaintError, Permission, Role};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 
 pub const WIDGETS: &[(&str, &str, &[Permission])] = &[
@@ -37,6 +38,11 @@ pub const WIDGETS: &[(&str, &str, &[Permission])] = &[
     ),
     ("mtbf_mttr", "Fiabilité", &[Permission::ReportingView]),
     ("downtime", "Temps d'arrêt", &[Permission::ReportingView]),
+    (
+        "kpi_overview",
+        "Indicateurs de maintenance",
+        &[Permission::ReportingView],
+    ),
     (
         "preventive_compliance",
         "Réalisation préventive",
@@ -142,6 +148,7 @@ fn builtin(role: Role) -> Layout {
         Role::Technicien => &["my_interventions", "maintenance_overdue", "machines_down"],
         _ => &[
             "interventions_summary",
+            "kpi_overview",
             "mtbf_mttr",
             "preventive_compliance",
             "stock_alerts",
@@ -224,18 +231,18 @@ pub async fn save(
         .unwrap_or_else(|| actor.user_id.clone());
     let column = if role.is_some() { "role" } else { "user_id" };
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let before: Option<String> = sqlx::query_scalar(&format!(
+    let before: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT layout FROM dashboard_layouts WHERE scope=? AND {column}=? AND deleted_at IS NULL"
-    ))
+    )))
     .bind(scope)
     .bind(&key)
     .fetch_optional(&mut *tx)
     .await?;
     let value = layout.as_ref().map(|l| json!(l));
-    sqlx::query(&format!("UPDATE dashboard_layouts SET deleted_at=?,updated_at=?,updated_by_id=? WHERE scope=? AND {column}=?"))
+    sqlx::query(AssertSqlSafe(format!("UPDATE dashboard_layouts SET deleted_at=?,updated_at=?,updated_by_id=? WHERE scope=? AND {column}=?")))
  .bind(store::now()).bind(store::now()).bind(&actor.user_id).bind(scope).bind(&key).execute(&mut *tx).await?;
     if let Some(l) = &value {
-        sqlx::query(&format!("INSERT INTO dashboard_layouts(scope,{column},layout,updated_at,updated_by_id) VALUES(?,?,?,?,?) ON CONFLICT({column}) WHERE scope='{scope}' DO UPDATE SET layout=excluded.layout,updated_at=excluded.updated_at,updated_by_id=excluded.updated_by_id,deleted_at=NULL"))
+        sqlx::query(AssertSqlSafe(format!("INSERT INTO dashboard_layouts(scope,{column},layout,updated_at,updated_by_id) VALUES(?,?,?,?,?) ON CONFLICT({column}) WHERE scope='{scope}' DO UPDATE SET layout=excluded.layout,updated_at=excluded.updated_at,updated_by_id=excluded.updated_by_id,deleted_at=NULL")))
   .bind(scope).bind(&key).bind(l.to_string()).bind(store::now()).bind(&actor.user_id).execute(&mut *tx).await?;
     }
     store::audit(

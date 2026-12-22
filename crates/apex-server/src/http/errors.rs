@@ -36,7 +36,12 @@ impl IntoResponse for ApiError {
                 _ => self.0.to_string(),
             }
         };
-        (status, Json(json!({"error": true, "message": message}))).into_response()
+        let mut body = json!({"error": true, "message": message});
+        if let MaintError::Incomplete { missing, .. } = &self.0 {
+            body["code"] = json!("completion_incomplete");
+            body["missing"] = json!(missing);
+        }
+        (status, Json(body)).into_response()
     }
 }
 

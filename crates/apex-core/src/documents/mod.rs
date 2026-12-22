@@ -2,6 +2,8 @@
 pub mod storage;
 pub mod types;
 
+use object_store::ObjectStoreExt as _;
+use sqlx::AssertSqlSafe;
 use std::path::Path;
 
 use chrono::Utc;
@@ -57,7 +59,7 @@ pub async fn entity(
     require_view: bool,
 ) -> Result<Entity, MaintError> {
     let (table, code, label, permission) = entity_table(kind)?;
-    let row: Entity = sqlx::query_as(&format!("SELECT ? AS entity_type,id,{code} AS code,{label} AS label,site_id FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR site_id=?)"))
+    let row: Entity = sqlx::query_as(AssertSqlSafe(format!("SELECT ? AS entity_type,id,{code} AS code,{label} AS label,site_id FROM {table} WHERE id=? AND deleted_at IS NULL AND (? OR site_id=?)")))
         .bind(kind).bind(id).bind(actor.is_admin()).bind(&actor.site_id).fetch_optional(conn).await?.ok_or_else(|| MaintError::NotFound("Entité".into()))?;
     if require_view {
         actor.require_permission(permission)?;

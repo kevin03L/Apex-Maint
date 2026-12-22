@@ -26,6 +26,19 @@ data class Operation(
     }
 }
 
+/** Détail d'un refus, conservé dans la colonne chiffrée `error` sans changer le schéma Room. */
+@Serializable data class ConflictDetails(val message: String, val missing: List<Missing> = emptyList())
+
+fun ApiFailure.stored(): String =
+    if (missing.isEmpty()) message else wire.encodeToString(ConflictDetails.serializer(), ConflictDetails(message, missing))
+
+/** Les messages simples des versions précédentes restent lisibles tels quels. */
+fun Operation.conflictDetails(): ConflictDetails? = error?.let { stored ->
+    stored.takeIf { it.startsWith("{") }?.let {
+        runCatching { wire.decodeFromString(ConflictDetails.serializer(), it) }.getOrNull()
+    } ?: ConflictDetails(stored)
+}
+
 /** Envoi séquentiel ; les acquittements sont persistés avant l’opération suivante. */
 object QueueRunner {
     suspend fun execute(actor: Actor, read: suspend () -> List<Operation>,
