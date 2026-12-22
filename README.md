@@ -21,6 +21,7 @@
 ## Sommaire
 
 - [Présentation](#présentation)
+- [Nouveautés de la version 0.9.0](#nouveautés-de-la-version-090)
 - [Fonctionnalités](#fonctionnalités)
 - [Application Android](#application-android)
 - [Architecture](#architecture)
@@ -40,12 +41,21 @@ Deuxième produit de la gamme **Apex**, elle reprend l’architecture et les con
 
 Le serveur est en version **`0.9.0`** : les phases 1 à 10 sont implémentées et des corrections d’audit se poursuivent. Les contrats HTTP et leurs limites sont documentés ci-dessous ; les évolutions sont recensées dans le [changelog](CHANGELOG.md).
 
+## Nouveautés de la version 0.9.0
+
+- **GMAO** : zones et ateliers, criticité, demandes à valider, planning des techniciens, symptôme, cause et remède, causes de panne, coûts de main-d’œuvre, gammes à cocher et fiche d’intervention PDF complète.
+- **Hors ligne** : l’application web se rouvre sans serveur, les gammes se cochent sur le web et sur Android, et une clôture refusée reste corrigeable.
+- **Reprise de données** : import depuis une autre GMAO, sites compris, avec simulation, rejets et annulation ; connecteur IA facultatif, désactivé par défaut.
+- **Sécurité** : SQLite 3.54.1, génération PDF réécrite, connecteur IA protégé contre le SSRF, autorités de certification d’entreprise pour les e-mails.
+
+Cette version applique les migrations `0017` à `0019`, **non réversibles** : suivez le [runbook de mise en production](docs/MISE-EN-PRODUCTION.md) avant de mettre à niveau une instance existante. Détail dans le [changelog](CHANGELOG.md).
+
 ## Fonctionnalités
 
 | Domaine | Fonctions implémentées |
 |---|---|
-| **Maintenance** | Interventions correctives, préventives, a posteriori ou hors équipement ; priorités, état machine, affectation des techniciens, temps passé, compte rendu, sous-interventions et clôture. Préventif calendaire ou sur compteur, échéances, occurrences et génération d’interventions. |
-| **Référentiel** | Sites, lignes de production, équipements en arborescence, emplacements hiérarchisés et fournisseurs. Documents versionnés rattachés aux équipements, interventions, pièces et plannings ; stockage en dossier ou compatible S3 ; QR codes et impression d’étiquettes. |
+| **Maintenance** | Interventions correctives, préventives, a posteriori ou hors équipement ; priorités, état machine, affectation des techniciens, temps passé, compte rendu, sous-interventions, diagnostic, gammes d’opérations, planning, coûts et clôture. Préventif calendaire ou sur compteur, échéances, occurrences et génération d’interventions. |
+| **Référentiel** | Sites, zones et ateliers, causes de panne, lignes de production, équipements en arborescence, emplacements hiérarchisés et fournisseurs. Documents versionnés rattachés aux équipements, interventions, pièces et plannings ; stockage en dossier ou compatible S3 ; QR codes et impression d’étiquettes. |
 | **Magasin** | Catalogue, quantités par emplacement, entrées, sorties, transferts, ajustements, réservations et consommations liées aux interventions. Mouvements transactionnels, alertes de stock bas et valorisation. |
 | **Pilotage** | Tableau de bord personnalisable, indicateurs MTBF/MTTR, arrêts, respect du préventif, coûts et temps de travail. Rapports, exports CSV/Excel/PDF selon le module, fiche d’intervention PDF et notifications SMTP configurables. |
 | **Terrain et hors ligne** | Interface web tactile et PWA installable, scan de QR code, cache local, file persistante des opérations d’intervention et gestion des conflits à la reconnexion. Client Android pour téléphone et tablette. |
@@ -85,7 +95,7 @@ Après synchronisation, le cache Room et la file locale permettent de créer, pr
   </tr>
 </table>
 
-La version de l’application Android est actuellement `0.1.0`, distincte de celle du serveur. Les prérequis, la compilation, la configuration HTTPS et les limites de validation de la dernière révision sont détaillés dans [android/README.md](android/README.md).
+L’application Android est en version `0.9.0`, comme le serveur. Les prérequis, la compilation, la configuration HTTPS et les limites de validation de la dernière révision sont détaillés dans [android/README.md](android/README.md).
 
 ## Architecture
 
@@ -141,6 +151,7 @@ Pour les sauvegardes, restaurations et opérations de maintenance, consultez le 
 | Document | Contenu |
 |---|---|
 | [Installation](docs/INSTALLATION.md) | Installation Windows/Linux, comptes initiaux et chemins des données. |
+| [Mise en production](docs/MISE-EN-PRODUCTION.md) | Runbook de mise à niveau, retour arrière et essais sur services réels. |
 | [Administration](docs/ADMINISTRATION.md) | Utilitaire, sauvegarde, restauration, retour arrière, variables du service, purge et contrôle des fichiers. |
 | [Importation et connecteur IA](docs/IMPORT-ET-IA.md) | Reprise d’une autre GMAO et assistance facultative par un modèle. |
 | [Plan d’architecture](docs/PLAN.md) | Architecture et feuille de route historique ; décisions et contrats précisent les choix réalisés. |
@@ -187,7 +198,7 @@ Sous un shell POSIX :
 for f in static/*.js; do node --check "$f" || exit; done
 ```
 
-Les vérifications complémentaires définies dans le [workflow](.github/workflows/ci.yml) incluent `cargo fmt --all --check`, `node --test tests/*.test.js`, `cargo audit` et une compilation avec Rust 1.95, la version minimale. Les GitHub Actions ne tournent pas actuellement ; les badges ci-dessus décrivent les prérequis et la version, sans résultat de CI.
+Les vérifications complémentaires définies dans le [workflow](.github/workflows/ci.yml) incluent `cargo fmt --all --check`, `node --test tests/*.test.js`, `cargo audit` et une compilation avec Rust 1.95, la version minimale. GitHub Actions exécute ces contrôles, un essai du mode hors ligne dans Chrome, les tests Android et la construction des installateurs à chaque envoi.
 
 ## Sécurité
 
