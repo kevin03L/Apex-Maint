@@ -13,8 +13,9 @@ import java.util.UUID
 class StockConsumptionTest {
     @Test fun `reprise apres coupure et recreation puis nouvelle cle apres succes`() = runBlocking {
         MockWebServer().use { server ->
-            server.start()
-            val api = apiAt(server.url("/").toString(), OkHttpClient.Builder().retryOnConnectionFailure(false).build())
+            // Adresse unique : avec « localhost » (IPv4 et IPv6 sous Linux), une coupure ferait essayer l'autre.
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val api = apiAt("http://127.0.0.1:${server.port}/", OkHttpClient.Builder().retryOnConnectionFailure(false).build())
             var saved: String? = null
             fun consumer() = StockConsumption({ saved }, { saved = it }) { api }
             val actor = Actor("u", "s", setOf("stock.movements"))
@@ -39,8 +40,9 @@ class StockConsumptionTest {
     }
     @Test fun `un autre compte site ou corps ne reutilise pas la tentative ambigue`() = runBlocking {
         MockWebServer().use { server ->
-            server.start()
-            val api = apiAt(server.url("/").toString(), OkHttpClient.Builder().retryOnConnectionFailure(false).build())
+            // Adresse unique : avec « localhost » (IPv4 et IPv6 sous Linux), une coupure ferait essayer l'autre.
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val api = apiAt("http://127.0.0.1:${server.port}/", OkHttpClient.Builder().retryOnConnectionFailure(false).build())
             var saved: String? = null
             val consumer = StockConsumption({ saved }, { saved = it }) { api }
             val keys = mutableSetOf<String>()
