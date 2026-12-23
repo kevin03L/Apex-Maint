@@ -188,5 +188,9 @@ octets sans aucun délai.
 | `windows` | oui | installateur `0.9.1` construit avec Inno Setup, non signé |
 | `deb` (amd64, arm64) | **non** | faute de Linux ; scripts seulement contrôlés par `sh -n` |
 
+La CI GitHub de la version `0.9.1` exécute ensuite tous ces jobs, Linux et DEB compris : au premier
+passage un test Android sensible aux deux adresses de `localhost` sous Linux a échoué, corrigé
+avant la fusion.
+
 Le workflow passe `actionlint` 1.7.7. La somme `distributionSha256Sum` a été éprouvée dans un
 dossier Gradle neuf : distribution officielle acceptée, somme fausse refusée.

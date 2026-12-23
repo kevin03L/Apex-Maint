@@ -67,7 +67,7 @@ Cette version applique les migrations `0017` à `0019`, **non réversibles** : s
 | **Magasin** | Catalogue, quantités par emplacement, entrées, sorties, transferts, ajustements, réservations et consommations liées aux interventions. Mouvements transactionnels, alertes de stock bas et valorisation. |
 | **Pilotage** | Tableau de bord personnalisable, indicateurs MTBF/MTTR, arrêts, respect du préventif, coûts et temps de travail. Rapports, exports CSV/Excel/PDF selon le module, fiche d’intervention PDF et notifications SMTP configurables. |
 | **Terrain et hors ligne** | Interface web tactile et PWA installable, scan de QR code, cache local, file persistante des opérations d’intervention et gestion des conflits à la reconnexion. Client Android pour téléphone et tablette. |
-| **Exploitation** | Mode portable, service Windows ou unité systemd, utilitaire graphique `apex-maint-admin`, installateur Windows et paquets DEB amd64/arm64. Sauvegardes à chaud (`secret.key` sur demande), restauration moteur arrêté, rétention, purge et vérification des fichiers. TLS direct ou proxy HTTPS. |
+| **Exploitation** | Mode portable, service Windows ou unité systemd, utilitaire graphique `apex-maint-admin`, installateur Windows et paquets DEB amd64/arm64. Sauvegardes à chaud (`secret.key` sur demande, avec mot de passe depuis l’application), restauration moteur arrêté, rétention, purge et vérification des fichiers. TLS direct ou proxy HTTPS. |
 | **Importation et IA** | Reprise d’une autre GMAO (CSV, Excel, JSON) avec auto-analyse, simulation, rejets et annulation ; connecteur IA facultatif. Voir [la documentation](docs/IMPORT-ET-IA.md). |
 | **Sécurité** | Rôles Administrateur, Responsable, Production et Technicien ; matrice de permissions, isolation par site, suppression logique des données métier, sessions révocables et journal d’audit. |
 
@@ -175,6 +175,7 @@ Pour les sauvegardes, restaurations et opérations de maintenance, consultez le 
 |---|---|
 | [Installation](docs/INSTALLATION.md) | Installation Windows/Linux, comptes initiaux et chemins des données. |
 | [Mise en production](docs/MISE-EN-PRODUCTION.md) | Runbook de mise à niveau, retour arrière et essais sur services réels. |
+| [Audit complet](docs/AUDIT-COMPLET.md) | Constats, corrections, mesures et essais restants de la version 0.9.1. |
 | [Administration](docs/ADMINISTRATION.md) | Utilitaire, sauvegarde, restauration, retour arrière, variables du service, purge et contrôle des fichiers. |
 | [Importation et connecteur IA](docs/IMPORT-ET-IA.md) | Reprise d’une autre GMAO et assistance facultative par un modèle. |
 | [Plan d’architecture](docs/PLAN.md) | Architecture et feuille de route historique ; décisions et contrats précisent les choix réalisés. |
@@ -225,9 +226,9 @@ Les vérifications complémentaires définies dans le [workflow](.github/workflo
 
 ## Sécurité
 
-Les sessions web utilisent un cookie **`HttpOnly`**, **`SameSite=Strict`**, inaccessible au JavaScript. Elles expirent après l’inactivité définie par `[security] session_ttl_hours` (12 heures par défaut). Activez `secure_cookie = true` derrière HTTPS. Les changements de droits, désactivations, suppressions et réinitialisations de mot de passe révoquent les sessions concernées.
+Les sessions web utilisent un cookie **`HttpOnly`**, **`SameSite=Strict`**, inaccessible au JavaScript. Elles expirent après l’inactivité définie par `[security] session_ttl_hours` (12 heures par défaut) et, même en activité, au bout de 30 jours (`APEX_MAINT_SESSION_MAX_DAYS`, de 1 à 365). Activez `secure_cookie = true` derrière HTTPS. Les changements de droits, désactivations, suppressions et réinitialisations de mot de passe révoquent les sessions concernées.
 
-Les mots de passe sont hachés avec Argon2id. Les rôles et permissions sont contrôlés côté serveur, avec filtrage par site et journal d’audit des modifications. Pour signaler une vulnérabilité de manière privée, suivez [SECURITY.md](SECURITY.md).
+Les mots de passe sont hachés avec Argon2id. Les rôles et permissions sont contrôlés côté serveur, avec filtrage par site et journal d’audit des modifications. Le serveur parle HTTP/1.1 et ferme les connexions trop lentes. Pour signaler une vulnérabilité de manière privée, suivez [SECURITY.md](SECURITY.md).
 
 ## Contribution
 

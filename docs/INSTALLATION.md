@@ -16,7 +16,8 @@ Pour les chemins personnalisés, ajouter les droits Unix et une surcharge system
 `apt purge`. L'interface web est installée dans `/usr/share/apex-maint/static`.
 
 À la première connexion : `admin` / `admin123`, changement du mot de passe obligatoire.
-Les variables facultatives du connecteur IA (`APEX_MAINT_LLM_*`) se déclarent pour le service
+Les variables facultatives (connecteur IA `APEX_MAINT_LLM_*`, e-mails, durée maximale des
+sessions) se déclarent pour le service
 (`/etc/apex-maint/environment` sous Linux, registre du service sous Windows) : voir
 [Administration](ADMINISTRATION.md#variables-denvironnement-du-service).
 

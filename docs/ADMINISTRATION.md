@@ -124,6 +124,9 @@ Facultatives, pour le [connecteur IA](IMPORT-ET-IA.md) : `APEX_MAINT_LLM_API_KEY
 Pour les e-mails : les autorités de certification du système sont acceptées ;
 `APEX_MAINT_SMTP_CA_CERT` ajoute le certificat PEM d'une autorité interne.
 
+Pour les sessions : `APEX_MAINT_SESSION_MAX_DAYS` fixe leur durée de vie maximale, même en
+activité (1 à 365 jours, 30 par défaut).
+
 **Linux** : une ligne `NOM=valeur` par variable dans `/etc/apex-maint/environment`, lu par l'unité
 systemd s'il existe.
 

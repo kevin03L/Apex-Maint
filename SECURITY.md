@@ -7,7 +7,7 @@
 | Branche `main` | Prise en charge |
 | Révisions antérieures | Non prises en charge ; mise à jour vers `main` nécessaire |
 
-Le projet est en phase alpha. Cette politique couvre le serveur, l’interface web, le client Android et l’outillage présents sur `main`.
+Le projet est en pré-production : les versions publiées sont des pré-versions. Cette politique couvre le serveur, l’interface web, le client Android et l’outillage présents sur `main`.
 
 ## Signaler une vulnérabilité
 
@@ -26,6 +26,6 @@ Retirez mots de passe, cookies, clés de service et données personnelles des pi
 
 ## Configuration et modèle de sécurité
 
-Le serveur contrôle les rôles, les permissions et le périmètre de site. Les sessions web utilisent un cookie `HttpOnly`, `SameSite=Strict`, avec expiration et révocation ; les modifications sont tracées dans le journal d’audit.
+Le serveur contrôle les rôles, les permissions et le périmètre de site. Les sessions web utilisent un cookie `HttpOnly`, `SameSite=Strict`, avec expiration après inactivité, durée de vie maximale (30 jours par défaut) et révocation ; les modifications sont tracées dans le journal d’audit.
 
-Les sauvegardes contiennent les données de l’instance et, sur demande, `secret.key` : protégez-les par un mot de passe et conservez-les dans un emplacement restreint. Changez le mot de passe initial `admin123` comme demandé à la première connexion. Réservez les comptes de démonstration aux instances de démonstration et utilisez HTTPS pour l’accès réseau. Consultez le [guide d’installation](docs/INSTALLATION.md), le [guide d’administration](docs/ADMINISTRATION.md) et les [instructions Android](android/README.md) pour les certificats et les données locales.
+Les sauvegardes contiennent les données de l’instance et, sur demande, `secret.key` (depuis l’application, seulement avec un mot de passe de sauvegarde) : protégez-les par un mot de passe et conservez-les dans un emplacement restreint. Changez le mot de passe initial `admin123` comme demandé à la première connexion. Réservez les comptes de démonstration aux instances de démonstration et utilisez HTTPS pour l’accès réseau. Consultez le [guide d’installation](docs/INSTALLATION.md), le [guide d’administration](docs/ADMINISTRATION.md) et les [instructions Android](android/README.md) pour les certificats et les données locales.
