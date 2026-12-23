@@ -41,6 +41,6 @@ docker run --rm --platform "linux/$arch" \
         paquet="dist/apex-maint_${version}_${arch}.deb"
         dpkg-deb -I "$paquet"
         dpkg-deb -c "$paquet"
-        sha256sum -c "$paquet.sha256"
+        (cd dist && sha256sum -c "$(basename "$paquet").sha256")
         stat -c "%n : %s octets" "$paquet"
     '

@@ -40,4 +40,5 @@ Description: GMAO multi-sites Apex Maint
 EOF
 mkdir -p dist
 dpkg-deb --root-owner-group --build "$root" "dist/apex-maint_${version}_${arch}.deb"
-sha256sum "dist/apex-maint_${version}_${arch}.deb" > "dist/apex-maint_${version}_${arch}.deb.sha256"
+# Nom seul dans l'empreinte : « sha256sum -c » doit fonctionner à côté du fichier téléchargé.
+(cd dist && sha256sum "apex-maint_${version}_${arch}.deb" > "apex-maint_${version}_${arch}.deb.sha256")
