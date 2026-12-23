@@ -273,12 +273,13 @@ class MaintViewModel(val container: AppContainer, private val saved: SavedStateH
     }
     fun openDocument(document: JsonObject) = run {
         val version = document["current_version"] as? JsonObject ?: error("Version du document absente")
-        val file = container.gate.withLock {
-            val actor = requireNotNull(container.actor)
-            require(document.text("site_id") == actor.siteId) { "Document hors du site sélectionné" }
-            documents.download(actor, requireNotNull(document.text("id")), version.text("extension") ?: "bin")
+        documents.openWhenVisible(version.text("mime_type") ?: "application/octet-stream", container.visible) {
+            container.gate.withLock {
+                val actor = requireNotNull(container.actor)
+                require(document.text("site_id") == actor.siteId) { "Document hors du site sélectionné" }
+                documents.download(actor, requireNotNull(document.text("id")), version.text("extension") ?: "bin")
+            }
         }
-        withContext(Dispatchers.Main) { documents.open(file, version.text("mime_type") ?: "application/octet-stream") }
     }
     fun equipmentForForm(id: String?) { saved["formEquipment"] = id; mutable.update { it.copy(formEquipment = id) } }
     fun scan(value: String, done: (String, String) -> Unit) = run {

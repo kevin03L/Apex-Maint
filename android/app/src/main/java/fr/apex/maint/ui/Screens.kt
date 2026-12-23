@@ -1,5 +1,7 @@
 package fr.apex.maint.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -344,6 +346,12 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         ThemeSetting(vm)
     }
 }
+internal fun downloadAuthority(context: Context, server: String, message: (String) -> Unit) {
+    try { context.startActivity(Intent(Intent.ACTION_VIEW, (server + "api/tls/ca.pem").toUri())) }
+    catch (_: ActivityNotFoundException) {
+        message("Aucun navigateur disponible : installez-en un ou demandez l’autorité à votre administrateur.")
+    }
+}
 @Composable private fun LoginScreen(vm: MaintViewModel, s: UiState) {
     var user by rememberDraft(vm, "connexion:identifiant", "")
     var password by remember { mutableStateOf("") }
@@ -357,7 +365,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         Action("Se connecter", !s.busy && user.isNotBlank() && password.isNotEmpty()) {
             vm.login(user, password); password = ""
         }
-        ApexOutlinedButton({ context.startActivity(Intent(Intent.ACTION_VIEW, (s.server + "api/tls/ca.pem").toUri())) }) {
+        ApexOutlinedButton({ downloadAuthority(context, s.server.orEmpty(), vm::message) }) {
             Text("Télécharger l’autorité dans le navigateur")
         }
         Text("Après vérification de son empreinte, installez cette autorité comme certificat CA. Un premier transfert peut nécessiter votre administrateur.")
@@ -719,7 +727,7 @@ private fun label(value: String?) = labels[value] ?: value.orEmpty()
         photoUri = null
     }
     fun takePhoto() {
-        val file = TemporaryFiles(context.cacheDir).create("jpg")
+        val file = TemporaryFiles(context.cacheDir).createCapture()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         photoUri = uri.toString()
         try { photo.launch(uri) } catch (e: Exception) {

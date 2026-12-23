@@ -5,12 +5,16 @@ use crate::MaintError;
 use calamine::{Data, DataRef, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
 pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_ROWS: usize = 20_000;
 pub const MAX_COLUMNS: usize = 200;
 const MAX_CELL_CHARS: usize = 16_384;
+/// Au-delà, le rapprochement en-tête/champ coûte un temps CPU sans aucune utilité.
+pub(crate) const MAX_HEADER_CHARS: usize = 256;
+/// Texte cumulé extrait d'un classeur : une chaîne partagée peut être répétée à l'infini.
+const MAX_TEXT_BYTES: usize = 50 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 2_000;
 const MAX_DATASETS: usize = 20;
@@ -55,6 +59,10 @@ pub fn clean(value: &str) -> String {
 
 fn bad(message: impl Into<String>) -> MaintError {
     MaintError::BadRequest(message.into())
+}
+
+fn too_many_columns() -> MaintError {
+    MaintError::PayloadTooLarge(format!("Plus de {MAX_COLUMNS} colonnes"))
 }
 
 fn too_many_rows() -> MaintError {
@@ -270,7 +278,7 @@ fn table(name: &str, rows: Vec<Numbered>) -> Table {
     let mut first_line = 2;
     for (line, row) in iter.by_ref() {
         if row.iter().any(|c| !clean(c).is_empty()) {
-            headers = row.iter().map(|c| clean(c)).collect();
+            headers = row.iter().map(|c| clip_header(&clean(c))).collect();
             first_line = line + 1;
             break;
         }
@@ -287,12 +295,24 @@ fn table(name: &str, rows: Vec<Numbered>) -> Table {
         .filter(|(_, row)| row.iter().any(|c| !clean(c).is_empty()))
         .unzip();
     Table {
-        name: name.to_string(),
+        name: clip_header(name),
         headers,
         first_line: lines.first().copied().unwrap_or(first_line),
         rows,
         lines,
     }
+}
+
+fn clip_header(value: &str) -> String {
+    prefix(value, MAX_HEADER_CHARS).to_string()
+}
+
+/// Au plus `max` caractères, sans copie.
+fn prefix(value: &str, max: usize) -> &str {
+    value
+        .char_indices()
+        .nth(max)
+        .map_or(value, |(end, _)| &value[..end])
 }
 
 /// Deux colonnes de même titre (ou sans titre) resteraient confondues dans les rejets.
@@ -353,17 +373,26 @@ fn number(value: f64) -> String {
     }
 }
 
-fn cell_ref(value: &DataRef<'_>) -> String {
-    match value {
+/// Décompte le texte extrait avant de le copier.
+fn take_text(value: &str, budget: &mut usize) -> Result<String, MaintError> {
+    let value = prefix(value, MAX_CELL_CHARS);
+    *budget = budget.checked_sub(value.len()).ok_or_else(|| {
+        MaintError::PayloadTooLarge("Classeur refusé : volume de texte démesuré".into())
+    })?;
+    Ok(value.to_string())
+}
+
+fn cell_ref(value: &DataRef<'_>, budget: &mut usize) -> Result<String, MaintError> {
+    Ok(match value {
         DataRef::Int(v) => v.to_string(),
         DataRef::Float(v) => number(*v),
-        DataRef::String(v) => v.clone(),
-        DataRef::SharedString(v) => (*v).to_string(),
+        DataRef::String(v) => take_text(v, budget)?,
+        DataRef::SharedString(v) => take_text(v, budget)?,
         DataRef::Bool(v) => v.to_string(),
         DataRef::DateTime(v) => v.as_datetime().map(excel_date).unwrap_or_default(),
-        DataRef::DateTimeIso(v) => v.clone(),
+        DataRef::DateTimeIso(v) => take_text(v, budget)?,
         _ => String::new(),
-    }
+    })
 }
 
 fn cell(value: &Data) -> String {
@@ -398,6 +427,7 @@ fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, MaintError> {
     }
     let mut tables = Vec::new();
     let mut total_cells = 0usize;
+    let mut budget = MAX_TEXT_BYTES;
     for name in names {
         let mut reader = workbook
             .worksheet_cells_reader(&name)
@@ -405,7 +435,7 @@ fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, MaintError> {
         let mut rows: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
         while let Some(found) = reader.next_cell().map_err(|_| bad("Cellule illisible"))? {
             let (row, column) = found.get_position();
-            let value = cell_ref(found.get_value());
+            let value = cell_ref(found.get_value(), &mut budget)?;
             if value.is_empty() {
                 continue;
             }
@@ -422,7 +452,7 @@ fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, MaintError> {
             if target.len() <= column as usize {
                 target.resize(column as usize + 1, String::new());
             }
-            target[column as usize] = clip(value);
+            target[column as usize] = value;
             if rows.len() > MAX_ROWS + 1 {
                 return Err(too_many_rows());
             }
@@ -436,7 +466,183 @@ fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, MaintError> {
     Ok(tables)
 }
 
+/// Enregistrements BIFF successifs : type et contenu.
+fn biff_records(mut data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+    std::iter::from_fn(move || {
+        let (head, rest) = data.split_first_chunk::<4>()?;
+        let kind = u16::from_le_bytes([head[0], head[1]]);
+        let length = usize::from(u16::from_le_bytes([head[2], head[3]]));
+        let (body, rest) = rest.split_at_checked(length)?;
+        data = rest;
+        Some((kind, body))
+    })
+}
+
+/// Lecture d'octets à travers les suites d'un enregistrement ; signale le changement de bloc.
+struct Segments<'a> {
+    parts: &'a [&'a [u8]],
+    part: usize,
+    at: usize,
+}
+
+impl Segments<'_> {
+    fn byte(&mut self) -> Option<(u8, bool)> {
+        let mut crossed = false;
+        while self.at >= self.parts.get(self.part)?.len() {
+            (self.part, self.at, crossed) = (self.part + 1, 0, true);
+        }
+        self.at += 1;
+        Some((self.parts[self.part][self.at - 1], crossed))
+    }
+
+    /// Entier petit-boutiste de `size` octets.
+    fn word(&mut self, size: usize) -> Option<usize> {
+        (0..size).try_fold(0, |value, i| {
+            Some(value | usize::from(self.byte()?.0) << (8 * i))
+        })
+    }
+
+    /// Longueur UTF-8 de la chaîne suivante.
+    fn string(&mut self) -> Option<usize> {
+        let count = self.word(2)?;
+        let flags = self.word(1)?;
+        let runs = if flags & 0x08 != 0 { self.word(2)? } else { 0 };
+        let extra = if flags & 0x04 != 0 { self.word(4)? } else { 0 };
+        let mut wide = flags & 0x01 != 0;
+        let mut length = 0usize;
+        for _ in 0..count {
+            let (mut low, crossed) = self.byte()?;
+            if crossed {
+                // Une chaîne coupée reprend par un nouvel octet d'options.
+                wide = low & 0x01 != 0;
+                low = self.byte()?.0;
+            }
+            let high = if wide { self.byte()?.0 } else { 0 };
+            length += match u16::from_le_bytes([low, high]) {
+                0..=0x7F => 1,
+                0x80..=0x7FF => 2,
+                _ => 3,
+            };
+        }
+        for _ in 0..runs.saturating_mul(4).saturating_add(extra) {
+            self.byte()?;
+        }
+        Some(length)
+    }
+}
+
+/// Longueur de chaque chaîne partagée. `parts` : l'enregistrement SST (sans ses compteurs) puis
+/// ses suites.
+fn sst_lengths(parts: &[&[u8]]) -> Vec<usize> {
+    let mut segments = Segments {
+        parts,
+        part: 0,
+        at: 0,
+    };
+    std::iter::from_fn(|| segments.string()).collect()
+}
+
+/// Surface cumulée des feuilles d'un classeur XLS.
+const MAX_GRID_CELLS: usize = 4_100_000;
+
+/// Calamine développe tout un classeur XLS à l'ouverture, en recopiant la chaîne partagée dans
+/// chaque cellule : le texte et l'étendue des feuilles sont donc bornés avant de l'appeler.
+fn check_xls(bytes: &[u8]) -> Result<(), MaintError> {
+    let unreadable = || bad("Classeur XLS illisible");
+    let mut compound = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(|_| unreadable())?;
+    let name = if compound.is_stream("Workbook") {
+        "Workbook"
+    } else {
+        "Book"
+    };
+    let mut stream = Vec::new();
+    compound
+        .open_stream(name)
+        .and_then(|mut s| s.read_to_end(&mut stream))
+        .map_err(|_| unreadable())?;
+    let (mut sheets, mut segments, mut in_sst) = (Vec::new(), Vec::new(), false);
+    for (kind, body) in biff_records(&stream) {
+        match kind {
+            0x00FC => {
+                segments = vec![body.get(8..).unwrap_or_default()];
+                in_sst = true;
+                continue;
+            }
+            0x003C if in_sst => {
+                segments.push(body);
+                continue;
+            }
+            0x0085 => {
+                if let Some(offset) = body.first_chunk::<4>() {
+                    sheets.push(u32::from_le_bytes(*offset) as usize);
+                }
+                if sheets.len() > MAX_DATASETS {
+                    return Err(bad("Trop de feuilles dans le classeur"));
+                }
+            }
+            0x000A => break,
+            _ => {}
+        }
+        in_sst = false;
+    }
+    let lengths = sst_lengths(&segments);
+    let mut budget = MAX_TEXT_BYTES;
+    // Calamine alloue la grille pleine de chaque feuille, cellules vides comprises : la surface
+    // est bornée pour le classeur entier, des feuilles pouvant désigner les mêmes cellules.
+    let mut area = MAX_GRID_CELLS;
+    for offset in sheets {
+        let (mut first, mut last) = (usize::MAX, 0usize);
+        let (mut left, mut right) = (usize::MAX, 0usize);
+        for (kind, body) in biff_records(stream.get(offset..).unwrap_or_default()) {
+            if kind == 0x000A {
+                break;
+            }
+            // Cellules : formule, nombre, texte, booléen, RK simple ou multiple.
+            if !matches!(
+                kind,
+                0x0006 | 0x00BD | 0x00D6 | 0x00FD | 0x0203 | 0x0204 | 0x0205 | 0x027E
+            ) {
+                continue;
+            }
+            let Some(head) = body.first_chunk::<4>() else {
+                continue;
+            };
+            let row = usize::from(u16::from_le_bytes([head[0], head[1]]));
+            let column = if kind == 0x00BD {
+                body.last_chunk::<2>()
+                    .map_or(0, |c| usize::from(u16::from_le_bytes(*c)))
+            } else {
+                usize::from(u16::from_le_bytes([head[2], head[3]]))
+            };
+            (first, last) = (first.min(row), last.max(row));
+            let start = usize::from(u16::from_le_bytes([head[2], head[3]]));
+            (left, right) = (left.min(start), right.max(column));
+            if column >= MAX_COLUMNS || last - first > MAX_ROWS {
+                return Err(too_many_rows());
+            }
+            if kind == 0x00FD {
+                let index = body
+                    .get(6..)
+                    .and_then(|b| b.first_chunk::<4>())
+                    .map(|b| u32::from_le_bytes(*b) as usize);
+                let length = index.and_then(|i| lengths.get(i)).copied().unwrap_or(0);
+                budget = budget.checked_sub(length).ok_or_else(|| {
+                    MaintError::PayloadTooLarge("Classeur refusé : volume de texte démesuré".into())
+                })?;
+            }
+        }
+        if first <= last {
+            let cells = (last - first + 1) * (right.saturating_sub(left) + 1);
+            area = area.checked_sub(cells).ok_or_else(|| {
+                MaintError::PayloadTooLarge("Classeur refusé : feuilles trop étendues".into())
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn read_xls(bytes: &[u8]) -> Result<Vec<Table>, MaintError> {
+    check_xls(bytes)?;
     let mut workbook: calamine::Xls<_> =
         calamine::Xls::new(Cursor::new(bytes)).map_err(|_| bad("Classeur XLS illisible"))?;
     let mut tables = Vec::new();
@@ -493,10 +699,18 @@ fn json_table(name: &str, items: &[Value]) -> Result<Table, MaintError> {
             match value.as_object() {
                 Some(nested) => {
                     for (child, value) in nested {
-                        record.push((format!("{key}.{child}"), scalar(value)));
+                        let key = format!(
+                            "{}.{}",
+                            prefix(key, MAX_HEADER_CHARS),
+                            prefix(child, MAX_HEADER_CHARS)
+                        );
+                        record.push((key, scalar(value)));
+                        if record.len() > MAX_COLUMNS {
+                            return Err(too_many_columns());
+                        }
                     }
                 }
-                None => record.push((key.clone(), scalar(value))),
+                None => record.push((clip_header(key), scalar(value))),
             }
         }
         for (key, _) in &record {
@@ -523,7 +737,7 @@ fn json_table(name: &str, items: &[Value]) -> Result<Table, MaintError> {
         })
         .collect();
     Ok(Table {
-        name: name.to_string(),
+        name: clip_header(name),
         headers,
         lines: (1..=rows.len()).collect(),
         rows,
@@ -617,6 +831,173 @@ mod tests {
         assert!(bytes.len() < MAX_FILE_BYTES);
         assert!(matches!(
             read("bombe.xlsx", &bytes),
+            Err(MaintError::PayloadTooLarge(_))
+        ));
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn en_tetes_bornes() {
+        let long = "é".repeat(5_000);
+        for (name, text) in [
+            ("a.csv", format!("{long};b\n1;2\n")),
+            (
+                "a.json",
+                format!("[{{\"{long}\":1,\"o\":{{\"{long}\":2}}}}]"),
+            ),
+        ] {
+            let (_, tables) = read(name, text.as_bytes()).unwrap();
+            for header in &tables[0].headers {
+                assert!(header.chars().count() <= 2 * MAX_HEADER_CHARS + 8, "{name}");
+            }
+        }
+        let children = (0..=MAX_COLUMNS).map(|i| format!("\"c{i}\":1"));
+        let nested = format!("[{{\"o\":{{{}}}}}]", children.collect::<Vec<_>>().join(","));
+        assert!(matches!(
+            read("a.json", nested.as_bytes()),
+            Err(MaintError::PayloadTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn chaine_partagee_repetee_refusee() {
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        let sheet = workbook.add_worksheet();
+        let long = "x".repeat(32_000);
+        sheet.write_string(0, 0, "titre").unwrap();
+        for row in 1..=2_000 {
+            sheet.write_string(row, 0, &long).unwrap();
+        }
+        let bytes = workbook.save_to_buffer().unwrap();
+        assert!(bytes.len() < 1024 * 1024);
+        // 2 000 copies de 16 Kio gardés : 32 Mio, admis ; le double ne l'est pas.
+        assert!(read("a.xlsx", &bytes).is_ok());
+        let sheet = workbook.worksheet_from_index(0).unwrap();
+        for row in 2_001..=4_000 {
+            sheet.write_string(row, 0, &long).unwrap();
+        }
+        let bytes = workbook.save_to_buffer().unwrap();
+        assert!(matches!(
+            read("a.xlsx", &bytes),
+            Err(MaintError::PayloadTooLarge(_))
+        ));
+    }
+
+    /// Classeur BIFF8 minimal : une feuille, une chaîne partagée répétée `cells` fois.
+    fn xls(text: &str, cells: u16) -> Vec<u8> {
+        fn record(out: &mut Vec<u8>, kind: u16, body: &[u8]) {
+            out.extend(kind.to_le_bytes());
+            out.extend((body.len() as u16).to_le_bytes());
+            out.extend_from_slice(body);
+        }
+        let bof = |kind: u16| {
+            let mut body = vec![0, 6];
+            body.extend(kind.to_le_bytes());
+            body.extend([0; 12]);
+            body
+        };
+        let mut sst = Vec::new();
+        sst.extend(1u32.to_le_bytes());
+        sst.extend(1u32.to_le_bytes());
+        sst.extend((text.len() as u16).to_le_bytes());
+        sst.push(0);
+        // La chaîne est coupée entre l'enregistrement et sa suite.
+        let (start, end) = text.as_bytes().split_at(text.len() / 2);
+        sst.extend_from_slice(start);
+        let mut rest = vec![0u8];
+        rest.extend_from_slice(end);
+
+        let mut globals = Vec::new();
+        record(&mut globals, 0x0809, &bof(0x0005));
+        let mut boundsheet = vec![0u8; 4];
+        boundsheet.extend([0, 0, 1, 0, b'F']);
+        record(&mut globals, 0x0085, &boundsheet);
+        record(&mut globals, 0x00FC, &sst);
+        record(&mut globals, 0x003C, &rest);
+        record(&mut globals, 0x000A, &[]);
+        let offset = (globals.len() as u32).to_le_bytes();
+        let at = 20 + 4;
+        globals[at..at + 4].copy_from_slice(&offset);
+        record(&mut globals, 0x0809, &bof(0x0010));
+        for row in 0..cells {
+            let mut cell = row.to_le_bytes().to_vec();
+            cell.extend([0; 8]);
+            record(&mut globals, 0x00FD, &cell);
+        }
+        record(&mut globals, 0x000A, &[]);
+
+        let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        compound
+            .create_stream("Workbook")
+            .unwrap()
+            .write_all(&globals)
+            .unwrap();
+        compound.flush().unwrap();
+        compound.into_inner().into_inner()
+    }
+
+    /// Feuilles désignant toutes les deux mêmes cellules, aux coins d'une grande grille.
+    fn xls_etendu(sheets: u8) -> Vec<u8> {
+        fn record(out: &mut Vec<u8>, kind: u16, body: &[u8]) {
+            out.extend(kind.to_le_bytes());
+            out.extend((body.len() as u16).to_le_bytes());
+            out.extend_from_slice(body);
+        }
+        let bof = |kind: u8| [[0, 6, kind, 0].as_slice(), &[0; 12]].concat();
+        let mut stream = Vec::new();
+        record(&mut stream, 0x0809, &bof(0x05));
+        let mut offsets = Vec::new();
+        for sheet in 0..sheets {
+            offsets.push(stream.len() + 4);
+            record(&mut stream, 0x0085, &[0, 0, 0, 0, 0, 0, 1, 0, b'A' + sheet]);
+        }
+        record(&mut stream, 0x000A, &[]);
+        let start = (stream.len() as u32).to_le_bytes();
+        for at in offsets {
+            stream[at..at + 4].copy_from_slice(&start);
+        }
+        record(&mut stream, 0x0809, &bof(0x10));
+        for (row, column) in [(0u16, 0u16), (20_000, 199)] {
+            let mut cell = [row.to_le_bytes(), column.to_le_bytes()].concat();
+            cell.extend([0; 2]);
+            cell.extend(1f64.to_le_bytes());
+            record(&mut stream, 0x0203, &cell);
+        }
+        record(&mut stream, 0x000A, &[]);
+        let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        compound
+            .create_stream("Workbook")
+            .unwrap()
+            .write_all(&stream)
+            .unwrap();
+        compound.flush().unwrap();
+        compound.into_inner().into_inner()
+    }
+
+    #[test]
+    fn classeur_xls_trop_etendu_refuse() {
+        assert!(check_xls(&xls_etendu(1)).is_ok());
+        // Deux mille octets utiles, mais 80 millions de cellules pour calamine.
+        assert!(matches!(
+            read("a.xls", &xls_etendu(20)),
+            Err(MaintError::PayloadTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn classeur_xls_lu_et_bombe_refusee() {
+        let (format, tables) = read("a.xls", &xls("Pompe", 3)).unwrap();
+        assert_eq!(format, "xls");
+        assert_eq!(tables[0].headers, ["Pompe"]);
+        assert_eq!(tables[0].rows, [["Pompe"], ["Pompe"]]);
+        // 8 000 caractères répétés 7 000 fois : 56 Mo pour calamine, refusés avant lui.
+        assert!(matches!(
+            read("a.xls", &xls(&"x".repeat(8_000), 7_000)),
             Err(MaintError::PayloadTooLarge(_))
         ));
     }

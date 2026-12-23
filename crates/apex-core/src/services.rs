@@ -21,6 +21,8 @@ type Failures = std::collections::HashMap<String, (std::time::Instant, u32)>;
 pub struct Auth {
     pool: SqlitePool,
     ttl: Duration,
+    /// Durée de vie totale d'une session, quelle que soit son activité.
+    max_age: Duration,
     lock_seconds: i64,
     failures: std::sync::Arc<std::sync::Mutex<Failures>>,
 }
@@ -43,17 +45,25 @@ fn date(value: &str) -> Result<DateTime<Utc>, MaintError> {
         .map(|d| d.with_timezone(&Utc))
         .map_err(|_| MaintError::Internal("Date de session invalide".into()))
 }
-fn lock_error(user: &User) -> Option<MaintError> {
+/// Variable d'environnement : durée de vie maximale d'une session, en jours (1 à 365).
+const SESSION_MAX_ENV: &str = "APEX_MAINT_SESSION_MAX_DAYS";
+const SESSION_MAX_DAYS: i64 = 30;
+
+/// Valeur absente, illisible ou hors bornes : la durée par défaut.
+fn session_max(value: Option<&str>) -> Duration {
+    Duration::days(
+        value
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|days| (1..=365).contains(days))
+            .unwrap_or(SESSION_MAX_DAYS),
+    )
+}
+
+fn is_locked(user: &User) -> bool {
     user.locked_until
         .as_deref()
         .and_then(|s| date(s).ok())
-        .filter(|d| *d > Utc::now())
-        .map(|d| {
-            MaintError::TooManyRequests(format!(
-                "Compte verrouillé, réessayez dans {} s",
-                (d - Utc::now()).num_seconds().max(0) + 1
-            ))
-        })
+        .is_some_and(|d| d > Utc::now())
 }
 
 impl Auth {
@@ -71,6 +81,7 @@ impl Auth {
         Self {
             pool,
             ttl: Duration::hours(ttl_hours.into()),
+            max_age: session_max(std::env::var(SESSION_MAX_ENV).ok().as_deref()),
             lock_seconds,
             failures: Default::default(),
         }
@@ -179,12 +190,14 @@ impl Auth {
         // L'authentification précède la construction d'Actor : aucune donnée métier n'est publiée ici.
         let snapshot:Option<User>=sqlx::query_as(AssertSqlSafe(format!("SELECT {USER_COLUMNS} FROM users WHERE username=? COLLATE NOCASE AND deleted_at IS NULL")))
             .bind(username.trim()).fetch_optional(&self.pool).await?;
-        let valid = password::verify(
+        // La limite est relue une fois le créneau Argon2 obtenu : une rafale en attente ne passe pas.
+        let valid = password::verify_guarded(
             plain,
             snapshot
                 .as_ref()
                 .filter(|u| u.active)
                 .map(|u| u.password_hash.clone()),
+            || self.check_ip(ip),
         )
         .await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -215,8 +228,26 @@ impl Auth {
             Role::parse(&user.role).map_err(|_| denied())?,
             [],
         );
-        if let Some(error) = lock_error(&user) {
-            return Err(error);
+        // Un compte verrouillé répond comme un identifiant inconnu (aucune énumération) et compte
+        // dans la limite par adresse ; son verrou n'est pas prolongé.
+        if is_locked(&user) {
+            store::audit(
+                &mut tx,
+                &actor,
+                Audit {
+                    action: "login_failed",
+                    entity: "session",
+                    entity_id: Some(&user.id),
+                    site_id: user.site_id.as_deref(),
+                    before: None,
+                    after: None,
+                    ip,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            self.record_failure(ip);
+            return Err(denied());
         }
         let valid = valid
             && snapshot
@@ -300,13 +331,16 @@ impl Auth {
         }
         let hash = password::token_hash(token);
         let mut tx = self.pool.begin().await?;
-        let row: Option<(String, String)> = sqlx::query_as(
-            "SELECT user_id,last_seen_at FROM sessions WHERE token_hash=? AND revoked_at IS NULL",
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT user_id,last_seen_at,created_at FROM sessions WHERE token_hash=? AND revoked_at IS NULL",
         )
         .bind(&hash)
         .fetch_optional(&mut *tx)
         .await?;
-        let (uid, last) = row.ok_or_else(denied)?;
+        let (uid, last, created) = row.ok_or_else(denied)?;
+        if Utc::now() - date(&created)? >= self.max_age {
+            return Err(denied());
+        }
         let timeout = crate::pilotage::settings::raw(&mut tx, "session_timeout_min")
             .await?
             .parse::<i64>()
@@ -371,8 +405,8 @@ impl Auth {
             .map(Duration::minutes)
             .unwrap_or(self.ttl);
         let now = Utc::now();
-        let mut count = sqlx::query("DELETE FROM sessions WHERE revoked_at IS NOT NULL OR julianday(last_seen_at)<=julianday(?)")
-            .bind((now-timeout).to_rfc3339_opts(SecondsFormat::Millis, true)).execute(&mut *tx).await?.rows_affected();
+        let mut count = sqlx::query("DELETE FROM sessions WHERE revoked_at IS NOT NULL OR julianday(last_seen_at)<=julianday(?) OR julianday(created_at)<=julianday(?)")
+            .bind((now-timeout).to_rfc3339_opts(SecondsFormat::Millis, true)).bind((now-self.max_age).to_rfc3339_opts(SecondsFormat::Millis, true)).execute(&mut *tx).await?.rows_affected();
         count += sqlx::query("DELETE FROM password_reset_tokens WHERE julianday(expires_at)<=julianday(?) AND julianday(created_at)<=julianday(?)")
             .bind(now.to_rfc3339_opts(SecondsFormat::Millis, true)).bind((now-Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Millis, true))
             .execute(&mut *tx).await?.rows_affected();

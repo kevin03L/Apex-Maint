@@ -490,6 +490,38 @@ async fn lecture_session_recente_pendant_une_transaction_ecriture() {
 }
 
 #[tokio::test]
+async fn session_active_expiree_au_dela_de_la_duree_maximale() {
+    let pool = crate::db::open(None).await.unwrap();
+    let auth = crate::services::Auth::new(pool.clone(), 24);
+    auth.initialize(false).await.unwrap();
+    let (_, token) = auth
+        .login("admin", "admin123".into(), None, None)
+        .await
+        .unwrap();
+    // Activité à l'instant : seule l'ancienneté de la connexion diffère.
+    let age = |days: i64| {
+        let pool = pool.clone();
+        async move {
+            let now = chrono::Utc::now();
+            sqlx::query("UPDATE sessions SET created_at=?,last_seen_at=?")
+                .bind((now - chrono::Duration::days(days)).to_rfc3339())
+                .bind(now.to_rfc3339())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    age(29).await;
+    let session = auth.session(&token).await.unwrap();
+    age(30).await;
+    assert!(matches!(
+        auth.session(&token).await,
+        Err(crate::error::MaintError::Unauthorized(_))
+    ));
+    assert_eq!(auth.purge_unused(&session.actor).await.unwrap(), 1);
+}
+
+#[tokio::test]
 async fn pagination_plannings_sans_perte_ni_doublon() {
     let (pool, actor) = fixture().await;
     plan(&pool, &actor).await;

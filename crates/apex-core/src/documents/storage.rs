@@ -236,6 +236,8 @@ pub async fn list_storage(
     actor: &Actor,
 ) -> Result<Vec<StorageBackend>, MaintError> {
     actor.require_permission(Permission::SettingsView)?;
+    // Chemins, compartiments et adresses de stockage : réservés à l'administrateur.
+    crate::store::require_admin(actor)?;
     Ok(sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM storage_backends WHERE deleted_at IS NULL ORDER BY created_at,id"
     )))

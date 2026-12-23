@@ -5,7 +5,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-818cf8" alt="Licence GPL-3.0 ou ultérieure"></a>
     <img src="https://img.shields.io/badge/Rust-1.95%2B-38bdf8" alt="Rust 1.95 ou plus récent">
     <img src="https://img.shields.io/badge/Android-8.0%2B%20%2F%20API%2026-38bdf8" alt="Android 8.0 ou plus récent, API 26">
-    <img src="https://img.shields.io/badge/version-0.9.0-818cf8" alt="Version serveur 0.9.0">
+    <img src="https://img.shields.io/badge/version-0.9.1-818cf8" alt="Version serveur 0.9.1">
     <img src="https://img.shields.io/badge/plateformes-Windows%20%7C%20Linux-38bdf8" alt="Serveur Windows et Linux">
   </p>
 </div>
@@ -16,12 +16,12 @@
   <img src="docs/images/web-tableau-de-bord-sombre.png" width="1440" alt="Tableau de bord : interventions, fiabilité, respect du préventif et alertes de stock">
 </picture>
 
-*Captures réelles d’une instance de démonstration. Les vues web suivent le thème du lecteur lorsque les deux variantes sont disponibles.*
+*Captures réelles d’une instance de démonstration en version 0.9.1, peuplée avec [les données de démonstration](docs/demo/donnees-demo.json) et régénérables par `node tests/e2e/captures.mjs` (vues web). Les vues web de bureau suivent le thème du lecteur.*
 
 ## Sommaire
 
 - [Présentation](#présentation)
-- [Nouveautés de la version 0.9.0](#nouveautés-de-la-version-090)
+- [Nouveautés de la version 0.9.1](#nouveautés-de-la-version-091)
 - [Fonctionnalités](#fonctionnalités)
 - [Application Android](#application-android)
 - [Architecture](#architecture)
@@ -39,7 +39,15 @@ Apex Maint est une **GMAO multi-sites** (gestion de la maintenance assistée par
 
 Deuxième produit de la gamme **Apex**, elle reprend l’architecture et les conventions d’[Apex Supervision](https://github.com/kevin03L/Apex-Supervision). Les deux produits restent indépendants et peuvent échanger par API.
 
-Le serveur est en version **`0.9.0`** : les phases 1 à 10 sont implémentées et des corrections d’audit se poursuivent. Les contrats HTTP et leurs limites sont documentés ci-dessous ; les évolutions sont recensées dans le [changelog](CHANGELOG.md).
+Le serveur est en version **`0.9.1`** : les phases 1 à 10 sont implémentées et des corrections d’audit se poursuivent. Les contrats HTTP et leurs limites sont documentés ci-dessous ; les évolutions sont recensées dans le [changelog](CHANGELOG.md).
+
+## Nouveautés de la version 0.9.1
+
+- **Sécurité** : fichiers d’import piégés bornés, connexions trop lentes fermées, durée maximale des sessions (30 jours par défaut), limites de connexion renforcées.
+- **Performances** : listes, exports, stock et instantané hors ligne nettement plus rapides sur les gros parcs.
+- **Fiabilité** : service worker, mode hors ligne et listes filtrées sur le web ; photos, documents et reprise hors ligne sur Android.
+
+Cette version applique la migration `0020`, **non réversible**. `secret.key` n’entre plus dans une sauvegarde sans **mot de passe de sauvegarde** : suivez le [runbook de mise en production](docs/MISE-EN-PRODUCTION.md) avant de mettre à niveau.
 
 ## Nouveautés de la version 0.9.0
 
@@ -78,6 +86,21 @@ La **liaison facultative avec Apex Supervision** reçoit les compteurs et les é
     <td align="center"><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-pieces-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-pieces-sombre.png"><img src="docs/images/web-pieces-sombre.png" width="720" alt="Catalogue des pièces, quantités et alertes de stock bas"></picture></td>
     <td align="center"><a href="docs/images/web-terrain-mobile.png"><img src="docs/images/web-terrain-mobile.png" width="180" alt="Espace web Terrain : scanner, interventions, déclaration et synchronisation"></a></td>
   </tr>
+  <tr><th>Parc d’équipements</th><th>Zones, ateliers et causes de panne</th></tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-parc-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-parc-sombre.png"><img src="docs/images/web-parc-sombre.png" width="720" alt="Liste des équipements avec statut, ligne et équipement parent"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-referentiels-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-referentiels-sombre.png"><img src="docs/images/web-referentiels-sombre.png" width="720" alt="Référentiels : zones et ateliers, rattachement des lignes, causes de panne et taux horaire"></picture></td>
+  </tr>
+  <tr><th>Planning des techniciens</th><th>Intervention préventive et gamme</th></tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-planning-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-planning-sombre.png"><img src="docs/images/web-planning-sombre.png" width="720" alt="Semaine de planning, charge des techniciens et travaux à planifier"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-intervention-gamme-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-intervention-gamme-sombre.png"><img src="docs/images/web-intervention-gamme-sombre.png" width="720" alt="Fiche d’intervention : coûts et gamme d’opérations cochée en partie"></picture></td>
+  </tr>
+  <tr><th>Assistant d’importation</th><th>Connecteur IA</th></tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-import-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-import-sombre.png"><img src="docs/images/web-import-sombre.png" width="720" alt="Importation : correspondance des colonnes détectée avec son taux de confiance"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: light)" srcset="docs/images/web-connecteur-ia-clair.png"><source media="(prefers-color-scheme: dark)" srcset="docs/images/web-connecteur-ia-sombre.png"><img src="docs/images/web-connecteur-ia-sombre.png" width="720" alt="Réglages du connecteur IA, désactivé et sans clé enregistrée"></picture></td>
+  </tr>
 </table>
 
 ## Application Android
@@ -95,7 +118,7 @@ Après synchronisation, le cache Room et la file locale permettent de créer, pr
   </tr>
 </table>
 
-L’application Android est en version `0.9.0`, comme le serveur. Les prérequis, la compilation, la configuration HTTPS et les limites de validation de la dernière révision sont détaillés dans [android/README.md](android/README.md).
+L’application Android est en version `0.9.1`, comme le serveur. Les prérequis, la compilation, la configuration HTTPS et les limites de validation de la dernière révision sont détaillés dans [android/README.md](android/README.md).
 
 ## Architecture
 

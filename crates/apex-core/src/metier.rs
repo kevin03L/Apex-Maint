@@ -686,11 +686,14 @@ struct PlanningRow {
     equipment_code: Option<String>,
     technician_ids: Option<String>,
     technician_names: Option<String>,
+    #[serde(skip)]
+    technician_load: Option<String>,
 }
 
 const PLANNING_SELECT: &str = "SELECT i.id,i.site_id,i.code,i.title,i.type,i.status,i.priority,i.approval,i.planned_start,i.planned_minutes,e.code AS equipment_code,\
     (SELECT group_concat(t.user_id,',') FROM intervention_technicians t WHERE t.intervention_id=i.id) AS technician_ids,\
-    (SELECT group_concat(u.display_name,', ') FROM intervention_technicians t JOIN users u ON u.id=t.user_id WHERE t.intervention_id=i.id) AS technician_names \
+    (SELECT group_concat(u.display_name,', ') FROM intervention_technicians t JOIN users u ON u.id=t.user_id WHERE t.intervention_id=i.id) AS technician_names,\
+    (SELECT group_concat(t.user_id||char(31)||u.display_name,char(30)) FROM intervention_technicians t JOIN users u ON u.id=t.user_id WHERE t.intervention_id=i.id) AS technician_load \
     FROM interventions i LEFT JOIN equipments e ON e.id=i.equipment_id WHERE i.deleted_at IS NULL";
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -757,10 +760,14 @@ pub async fn planning(
 
     let mut load: std::collections::BTreeMap<String, (String, i64, i64)> = Default::default();
     for row in &planned {
-        let (Some(ids), Some(names)) = (&row.technician_ids, &row.technician_names) else {
+        let Some(technicians) = &row.technician_load else {
             continue;
         };
-        for (id, name) in ids.split(',').zip(names.split(", ")) {
+        // Séparateurs de contrôle : un nom peut contenir une virgule.
+        for (id, name) in technicians
+            .split('\u{1e}')
+            .filter_map(|t| t.split_once('\u{1f}'))
+        {
             let entry = load
                 .entry(id.to_string())
                 .or_insert_with(|| (name.to_string(), 0, 0));

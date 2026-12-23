@@ -1227,6 +1227,11 @@ footer.status {
   gap: 1em;
 }
 
+/* L'attribut hidden l'emporte sur les « display » des classes (.form-group, .check-line…). */
+[hidden] {
+  display: none !important;
+}
+
 .form-group {
   display: flex;
   flex-direction: column;
@@ -3171,6 +3176,11 @@ footer.status {
   display: flex;
   flex-direction: column;
   justify-content: center;
+}
+
+/* Les tableaux d'un widget tiennent dans sa carte : pas de largeur minimale de page. */
+.widget-body .data-table {
+  min-width: 0;
 }
 
 /* Catalog modal for widgets */

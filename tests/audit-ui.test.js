@@ -115,6 +115,7 @@ test('U7. Les échéances conservent les pages de 25, leur ordre et leurs curseu
         return { items, next_cursor: offset < expected.length ? `curseur-${offset}` : null };
       }
     });
+    vm.runInContext('const listRequests = new Map();' + fonction('latestRequest', 'statusBadge').split('/** Gestionnaire')[0], context);
     vm.runInContext('async ' + fonction('loadMaintenancePlans', 'renderMaintenancePlansTable'), context);
     await vm.runInContext('loadMaintenancePlans(true)', context);
     while (state.maintenancePlansNextCursor) await vm.runInContext('loadMaintenancePlans(false)', context);

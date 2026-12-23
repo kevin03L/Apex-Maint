@@ -771,6 +771,10 @@ fn forbidden_words(key: &str) -> &'static [&'static str] {
 
 /// Ressemblance entre un en-tête et un champ, de 0 à 1.
 pub fn name_score(header: &str, field: &Field) -> f64 {
+    // Un titre démesuré n'identifie rien et coûterait un temps quadratique.
+    if header.chars().nth(super::parse::MAX_HEADER_CHARS).is_some() {
+        return 0.0;
+    }
     let header = normalize(header);
     if header.is_empty() {
         return 0.0;
@@ -797,12 +801,19 @@ pub fn name_score(header: &str, field: &Field) -> f64 {
             if synonym.len() >= 4 && wanted.iter().all(|w| words.contains(w)) {
                 0.55 + 0.25 * wanted.len() as f64 / words.len() as f64
             } else if header.len() >= 4 && synonym.len() >= 4 {
-                let longest = header.chars().count().max(synonym.chars().count());
-                let ratio = 1.0 - levenshtein(&header, synonym) as f64 / longest as f64;
-                if ratio >= 0.8 {
-                    ratio * 0.85
-                } else {
+                let (a, b) = (header.chars().count(), synonym.chars().count());
+                let longest = a.max(b);
+                // La distance vaut au moins l'écart de longueur : au-delà d'1/5, le seuil
+                // de 0,8 est hors d'atteinte.
+                if a.abs_diff(b) * 5 > longest {
                     0.0
+                } else {
+                    let ratio = 1.0 - levenshtein(&header, synonym) as f64 / longest as f64;
+                    if ratio >= 0.8 {
+                        ratio * 0.85
+                    } else {
+                        0.0
+                    }
                 }
             } else {
                 0.0
@@ -871,7 +882,10 @@ pub fn parse_date_time(raw: &str, order: DateOrder) -> Option<NaiveDateTime> {
         return Some(date);
     }
     if let Ok(date) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Some(date.with_timezone(&Local).naive_local());
+        let date = date.with_timezone(&Local).naive_local();
+        return crate::maintenance::CALENDAR_YEARS
+            .contains(&chrono::Datelike::year(&date))
+            .then_some(date);
     }
     let (date, time) = match raw.split_once([' ', 'T']) {
         Some((d, t)) => (d, Some(t.trim().trim_end_matches('Z'))),

@@ -70,7 +70,7 @@ clé en place est conservée ; à défaut, ressaisissez les secrets (IA, SMTP, S
 
 ## Mise à niveau et retour arrière
 
-Les migrations (dont `0017` à `0019`) sont compilées dans le moteur et appliquées au premier
+Les migrations (dont `0017` à `0020`) sont compilées dans le moteur et appliquées au premier
 démarrage. **Elles ne sont pas réversibles**, et un moteur plus ancien refuse de démarrer sur une
 base plus récente (code de sortie 6). Le retour arrière consiste à réinstaller l'ancienne version
 et à restaurer la sauvegarde faite **avant** la mise à niveau ; les saisies postérieures sont

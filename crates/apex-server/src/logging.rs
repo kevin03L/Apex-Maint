@@ -32,6 +32,7 @@ pub fn init(cfg: &AppConfig, log_dir: &Path) -> Result<Option<WorkerGuard>, Stri
             .with(stdout_layer)
             .try_init()
             .map_err(|e| e.to_string())?;
+        journaliser_paniques();
         return Ok(None);
     }
 
@@ -63,7 +64,30 @@ pub fn init(cfg: &AppConfig, log_dir: &Path) -> Result<Option<WorkerGuard>, Stri
         .with(file_layer)
         .try_init()
         .map_err(|e| e.to_string())?;
+    journaliser_paniques();
     Ok(Some(guard))
+}
+
+/// Les paniques partent sinon sur la seule sortie d'erreur, perdue en service.
+fn journaliser_paniques() {
+    let precedent = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("Panique : {info}");
+        precedent(info);
+    }));
+}
+
+/// Exécute une itération de tâche de fond : une panique est signalée (voir ci-dessus) sans
+/// arrêter la boucle qui l'appelle.
+pub async fn survivre(tache: &str, iteration: impl std::future::Future<Output = ()>) {
+    use futures_util::FutureExt;
+    if std::panic::AssertUnwindSafe(iteration)
+        .catch_unwind()
+        .await
+        .is_err()
+    {
+        tracing::error!("Tâche de fond « {tache} » interrompue ; reprise au prochain cycle");
+    }
 }
 
 /// Consigne une erreur de démarrage hors du système de journaux. L'affichage en console est
@@ -83,5 +107,21 @@ pub fn startup_error(log_dir: &Path, message: &str) {
         {
             let _ = f.write_all(line.as_bytes());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn une_panique_n_arrete_pas_la_boucle_de_fond() {
+        let mut passages = 0;
+        for tour in 0..3 {
+            super::survivre("essai", async {
+                passages += 1;
+                assert!(tour != 1, "panique volontaire du deuxième tour");
+            })
+            .await;
+        }
+        assert_eq!(passages, 3);
     }
 }

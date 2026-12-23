@@ -32,10 +32,20 @@ pub fn verify_password(plain: &str, hash: &str) -> bool {
 }
 
 pub async fn verify(plain: String, hash: Option<String>) -> Result<bool, MaintError> {
+    verify_guarded(plain, hash, || Ok(())).await
+}
+
+/// `guard` est évalué une fois le créneau obtenu, avant le calcul.
+pub(crate) async fn verify_guarded(
+    plain: String,
+    hash: Option<String>,
+    guard: impl FnOnce() -> Result<(), MaintError>,
+) -> Result<bool, MaintError> {
     let permit = Arc::clone(&CHECKS)
         .acquire_owned()
         .await
         .map_err(|_| MaintError::Unavailable("Vérification indisponible".into()))?;
+    guard()?;
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let valid = hash.as_deref().and_then(|h| PasswordHash::new(h).ok());

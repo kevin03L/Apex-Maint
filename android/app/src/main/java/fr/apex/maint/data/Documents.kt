@@ -10,8 +10,17 @@ import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import androidx.core.content.FileProvider
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
-class Documents(private val context: Context, private val api: () -> MaintApi) {
+class Documents(private val context: Context,
+    // Injectable pour les tests JVM, qui n'ont ni manifeste ni ressources.
+    private val share: (File) -> Uri = { FileProvider.getUriForFile(context, "${context.packageName}.files", it) },
+    private val api: () -> MaintApi) {
     private val temporary = TemporaryFiles(context.cacheDir)
     fun claimPhoto(uri: Uri): Uri = Uri.fromFile(temporary.claimPhoto(requireNotNull(uri.lastPathSegment)))
     fun deletePhoto(uri: Uri) { context.contentResolver.delete(uri, null, null) }
@@ -83,16 +92,40 @@ class Documents(private val context: Context, private val api: () -> MaintApi) {
     suspend fun download(actor: Actor, documentId: String, extension: String): File {
         require(actor.can("documents.view")) { "Lecture non autorisée" }
         val suffix = extension.filter { it.isLetterOrDigit() }.take(10).ifBlank { "bin" }
-        val file = temporary.create(suffix)
+        val file = temporary.createDownload(suffix)
+        var complete = false
         try {
             requireNotNull(api().download("api/documents/${encode(documentId)}/download?download=1").checked()).use { body ->
-                body.byteStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                body.byteStream().use { input -> file.outputStream().use { output ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer); if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                } }
             }
+            complete = true
             return file
-        } catch (e: Exception) { file.delete(); throw e }
+        } finally { if (!complete) file.delete() }
     }
-    fun open(file: File, mime: String) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    /**
+     * Ouvre le document obtenu dès que l'application est à l'écran : en arrière-plan, Android ignore
+     * l'ouverture sans le signaler. Un échec ou une annulation ne laisse aucune copie en attente.
+     */
+    suspend fun openWhenVisible(mime: String, visible: StateFlow<Boolean>, fetch: suspend () -> File) {
+        var file: File? = null
+        try {
+            val ready = fetch().also { file = it }
+            visible.first { it }
+            withContext(Dispatchers.Main.immediate) { open(ready, mime) }
+        } finally { file?.delete() }
+    }
+    private fun open(download: File, mime: String) {
+        // Déconnexion ou changement de site pendant l'attente : la copie a été effacée.
+        check(download.isFile) { "Document indisponible : relancez le téléchargement" }
+        val file = temporary.publish(download)
+        val uri = share(file)
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         try { context.startActivity(intent) }

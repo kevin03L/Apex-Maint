@@ -260,3 +260,31 @@ fn arret_propre_par_jeton_de_controle_local() {
     );
     assert!(request(srv.port(), "GET", "/api/health", None, None).is_err());
 }
+
+#[test]
+fn connexions_lentes_fermees() {
+    use std::io::{Read, Write};
+    let server = common::Server::start_with_env(
+        "lenteur",
+        common::Settings::new(),
+        &[("APEX_MAINT_TEST_HEADER_SECONDS", "2")],
+    );
+    // En-têtes jamais terminés, puis connexion muette : le serveur les ferme sans attendre.
+    for partial in ["GET /api/health HTTP/1.1\r\nHost: a\r\nX-Lent: ", ""] {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .unwrap();
+        stream.write_all(partial.as_bytes()).unwrap();
+        let started = std::time::Instant::now();
+        let mut answer = Vec::new();
+        // Une réinitialisation vaut fermeture ; seul le dépassement du délai de lecture échoue.
+        if let Err(e) = stream.read_to_end(&mut answer) {
+            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionReset, "{e}");
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "connexion {partial:?} restée ouverte"
+        );
+    }
+}

@@ -1,12 +1,19 @@
 # Runbook de mise en production
 
-Procédure pour passer une instance existante à la version qui ajoute les migrations `0017` à
-`0019`. Les commandes détaillées de sauvegarde, restauration et retour arrière sont dans
-[ADMINISTRATION.md](ADMINISTRATION.md).
+Procédure pour passer une instance existante à la version `0.9.1`, qui ajoute les migrations
+`0017` à `0020`. La migration `0020` (index de performance) s'applique aussi à une instance déjà en
+`0.9.0` : une sauvegarde préalable reste nécessaire. Les commandes détaillées de sauvegarde,
+restauration et retour arrière sont dans [ADMINISTRATION.md](ADMINISTRATION.md).
+
+> **Attention, sauvegardes automatiques.** Depuis `0.9.1`, `secret.key` n'est incluse dans une
+> sauvegarde réglée dans l'application que si un **mot de passe de sauvegarde** est configuré. Une
+> instance réglée sans mot de passe continue de sauvegarder, mais **sans la clé** (avertissement au
+> journal) : sans elle, les secrets chiffrés (SMTP, S3, connecteur IA) sont perdus à la
+> restauration. Avant la mise à jour, définir le mot de passe dans « Paramètres → Sauvegardes ».
 
 ## 0. Préparer les paquets
 
-1. Pousser la version `0.9.0` et son tag : la CI construit l'installateur Windows (non signé), les
+1. Pousser la version `0.9.1` et son tag : la CI construit l'installateur Windows (non signé), les
    DEB amd64 et arm64 et un APK **de mise au point**. Attendre que tous les travaux soient verts,
    dont `msrv`, `audit`, `e2e` et `android`.
 2. Construire l'APK de publication sur le poste qui détient la clé de signature (la **même** que
@@ -14,7 +21,7 @@ Procédure pour passer une instance existante à la version qui ajoute les migra
    `.\gradlew.bat assembleRelease`, puis
    `apksigner verify --print-certs app\build\outputs\apk\release\app-release.apk`.
 3. Conserver l'installateur et le paquet de la version **actuellement** en service
-   (`0.8.0-alpha.1`).
+   (`0.9.0` ou antérieure).
 
 ## 1. Répéter sur une instance de recette
 
@@ -64,6 +71,12 @@ printf '%s' "$MDP" | sudo -u apex-maint apex-maint backup --config /etc/apex-mai
       hors `localhost`.
 - [ ] Derrière un proxy : `trusted_proxies` et `secure_cookie = true`.
 - [ ] `demo.enabled = false`, mot de passe administrateur changé.
+- [ ] Durée maximale d'une session : 30 jours par défaut, même en activité, à régler au besoin par
+      `APEX_MAINT_SESSION_MAX_DAYS` (1 à 365). Les sessions ouvertes depuis plus longtemps se
+      reconnectent après la mise à jour : synchroniser les saisies avant.
+- [ ] Le serveur ne parle plus que HTTP/1.1, ferme une connexion qui n'envoie pas ses en-têtes en
+      20 s et interrompt un envoi sous 4 Kio/s au-delà d'une minute. Un proxy frontal doit s'en
+      accommoder (c'est le cas des réglages courants).
 - [ ] Les techniciens ont **synchronisé leurs saisies en attente** (web et Android).
 
 ## 4. Déployer

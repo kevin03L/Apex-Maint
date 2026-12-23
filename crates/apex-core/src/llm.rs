@@ -250,6 +250,9 @@ impl LlmProvider for Compatible {
                 "max_tokens": prompt.max_tokens,
                 "stream": false,
                 "response_format": {"type": "json_object"},
+                // Sans cela, un modèle à raisonnement (Ollama) consomme la limite de jetons en
+                // réflexion et la réponse arrive tronquée.
+                "reasoning_effort": "none",
             }),
         }
     }
@@ -863,33 +866,42 @@ pub async fn complete_json(
             .build()
             .map_err(|_| failure("Client HTTP indisponible"))?;
         let url = format!("{}{}", client.base_url, request.path);
-        let mut message = http.post(url).header("content-type", "application/json");
-        for (name, value) in &request.headers {
-            message = message.header(*name, value);
-        }
-        let mut response = message
-            .body(request.body.to_string())
-            .send()
-            .await
-            .map_err(|e| {
+        let mut body = request.body;
+        let (status, bytes) = loop {
+            let mut message = http.post(&url).header("content-type", "application/json");
+            for (name, value) in &request.headers {
+                message = message.header(*name, value);
+            }
+            let mut response = message.body(body.to_string()).send().await.map_err(|e| {
                 failure(if e.is_timeout() {
                     "Délai dépassé"
                 } else {
                     "Connexion au fournisseur impossible"
                 })
             })?;
-        let status = response.status().as_u16();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| failure("Réponse interrompue ou délai dépassé"))?
-        {
-            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(failure("Réponse trop volumineuse"));
+            let status = response.status().as_u16();
+            // Un serveur strict refuse le champ inconnu : une seule reprise sans lui.
+            if matches!(status, 400 | 422)
+                && client.provider == ProviderKind::Compatible
+                && body
+                    .as_object_mut()
+                    .is_some_and(|b| b.remove("reasoning_effort").is_some())
+            {
+                continue;
             }
-            bytes.extend_from_slice(&chunk);
-        }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| failure("Réponse interrompue ou délai dépassé"))?
+            {
+                if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(failure("Réponse trop volumineuse"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            break (status, bytes);
+        };
         if !(200..300).contains(&status) {
             // Le corps d'erreur du fournisseur peut répéter la demande : il n'est pas relayé.
             return Err(failure(match status {

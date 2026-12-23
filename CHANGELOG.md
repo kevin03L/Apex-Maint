@@ -6,6 +6,49 @@ Ce journal est reconstitué depuis l’historique Git local. Aucun tag n’est p
 
 ## [Non publié]
 
+## [0.9.1] - 2026-12-23
+
+Version de pré-production. Passe d'audit et de durcissement après `0.9.0`. Migration `0020` (index
+de performance), appliquée au premier démarrage et non réversible : sauvegarder avant la mise à
+jour. Client Android `0.9.1` (code 3).
+
+**Attention** : `secret.key` n'entre plus dans une sauvegarde réglée dans l'application sans mot de
+passe de sauvegarde.
+
+### Sécurité
+
+- Import : en-têtes et textes partagés (CSV, XLSX, XLS, JSON) bornés, surface des classeurs XLS
+  limitée ; deux analyses au plus à la fois.
+- Connexion : un compte verrouillé compte dans la limite par adresse et répond comme un identifiant
+  inconnu (401 au lieu de 429).
+- Sauvegarde : inclure `secret.key` exige désormais un mot de passe de sauvegarde.
+- La liste des stockages est réservée à l'administrateur.
+- Clés d'intégration : format contrôlé avant la base, essais refusés limités par adresse.
+- Jetons de réinitialisation révoqués quand un import change l'adresse e-mail.
+- Sessions : durée de vie maximale, 30 jours par défaut (`APEX_MAINT_SESSION_MAX_DAYS`).
+- Connexions lentes : en-têtes attendus 20 s au plus, débit minimal des envois ; HTTP/1.1 seul.
+- Tests d'injection de consignes dans les fichiers soumis à l'IA.
+- CI : droits en lecture seule, actions épinglées ; somme de contrôle de Gradle vérifiée.
+
+### Modifié
+
+- Listes, exports, stock, alertes, indicateurs et instantané hors ligne nettement plus rapides.
+- Exports XLSX et PDF hors de la boucle asynchrone ; PDF de rapport limité à 5 000 lignes.
+- Quantités, prix, durées et années d'échéance bornés ; 1 000 échéances manquées au plus par plan.
+- Android : version de publication minifiée par R8 (APK réduit d'environ 36 %).
+
+### Corrigé
+
+- Service worker : plus de mélange entre deux versions, installation complète ou refusée.
+- Hors ligne : déconnexion rejouée au retour du réseau, délai maximal sur les lectures.
+- IHM : champs masqués réellement cachés, doubles envois, rafraîchissement au changement de site.
+- Connecteur IA compatible : les modèles à raisonnement (Ollama) ne répondent plus « tronqué ».
+- Android : photo conservée si l'écran pivote ; accès hors ligne quand le serveur répond mal.
+- Web : une réponse tardive n'écrase plus un filtre récent ; recherche d'équipements allégée ; suivi
+  d'import repris après une coupure réseau.
+- Android : absence de navigateur signalée ; document téléchargé conservé quand l'application passe
+  en arrière-plan, copie partielle effacée en cas d'échec.
+
 ## [0.9.0] - 2026-12-22
 
 Version de pré-production. Migrations `0017` (métier), `0018` (import et connecteur IA) et `0019`

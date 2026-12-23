@@ -48,20 +48,47 @@ Android Studio peut également lancer l’application sur un émulateur téléph
 
 ### Version release signée
 
-La clé de signature n’est jamais dans le dépôt. Gradle lit un fichier `keystore.properties`
-(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) situé par défaut dans
-`%USERPROFILE%\.apex-maint\signature\`, ou à l’emplacement indiqué par la variable
-d’environnement `APEX_MAINT_KEYSTORE_PROPERTIES`. Sans ce fichier, la variante release est produite
-non signée.
+La variante release est réduite par **R8** (code et ressources), avec les seules règles fournies par
+les bibliothèques ; `app/proguard-rules.pro` ne garde que les numéros de ligne. La clé de signature
+n'est jamais dans le dépôt. Gradle lit un fichier `keystore.properties` situé par défaut dans
+`%USERPROFILE%\.apex-maint\signature\`, ou à l'emplacement indiqué par la variable d'environnement
+`APEX_MAINT_KEYSTORE_PROPERTIES`. Sans ce fichier, l'APK produit est `app-release-unsigned.apk`,
+non installable.
 
-```powershell
-.\gradlew.bat assembleRelease
-```
+1. **Une seule fois**, créer la clé (les mots de passe sont demandés par `keytool`, fourni avec le JDK) :
 
-L’APK signé est produit dans `app/build/outputs/apk/release/app-release.apk`. Sauvegarder la clé
-et son fichier de propriétés hors de la machine (coffre de mots de passe ou support chiffré) : une
-clé perdue empêche toute mise à jour de l’application déjà installée. La minification R8 n’est pas
-activée.
+   ```powershell
+   $dossier = "$env:USERPROFILE\.apex-maint\signature"
+   New-Item -ItemType Directory -Force $dossier
+   & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore "$dossier\apex-maint.jks" -alias apex-maint -keyalg RSA -keysize 3072 -validity 10000
+   ```
+
+2. Créer `keystore.properties` dans le même dossier. Utiliser des `/` dans le chemin : la barre
+   oblique inverse est un caractère d'échappement dans ce format.
+
+   ```properties
+   storeFile=C:/Users/NOM/.apex-maint/signature/apex-maint.jks
+   storePassword=...
+   keyAlias=apex-maint
+   keyPassword=...
+   ```
+
+3. Construire et contrôler depuis `android/` :
+
+   ```powershell
+   .\gradlew.bat assembleRelease
+   & "$env:ANDROID_HOME\build-tools\36.0.0\apksigner.bat" verify --print-certs app\build\outputs\apk\release\app-release.apk
+   ```
+
+4. Archiver avec l'APK distribué le fichier `app/build/outputs/mapping/release/mapping.txt` : il est
+   indispensable pour relire une trace d'erreur de cette version.
+
+Sauvegarder la clé et son fichier de propriétés hors de la machine (coffre de mots de passe ou support
+chiffré) : une clé perdue empêche toute mise à jour de l'application déjà installée. Ne jamais copier
+ni la clé ni l'APK dans le dépôt.
+
+Les tests JVM s'exécutent sur le code non minifié. Après toute montée de version d'une bibliothèque,
+recetter l'APK release sur un appareil : connexion, synchronisation, scan et photo.
 
 ## Serveur, certificat et connexion
 
@@ -121,7 +148,7 @@ La prise en charge envoie explicitement `technician_ids: [utilisateur_connecté]
 
 Les répétitions automatiques de transport OkHttp restent désactivées. Les cinq opérations de la file reprennent par WorkManager avec leur clé d’idempotence. Une sortie de pièce reste une action en ligne, désormais protégée par `Idempotency-Key` côté serveur : une tentative est enregistrée **avant envoi** dans `SecureStore` chiffré (compte/site, route, corps et UUID). Après coupure, renvoyer la même demande réutilise sa clé, y compris après recréation du client ; après succès, une nouvelle validation reçoit une nouvelle clé. Toute erreur garde la tentative : un refus métier mémorisé sera donc rejoué avec cette clé, et modifier le corps constitue une autre demande. Déconnexion et changement de compte/site purgent ces tentatives. Le serveur conserve les clés trente jours ; au-delà, il faut vérifier les consommations avant toute reprise ancienne. Voir [le contrat stock](../docs/API-PHASE-4.md) et sa migration 0016. Le web reste inchangé et ne bénéficie pas de cette reprise persistante.
 
-Les copies nécessaires aux applications externes restent temporairement en clair dans **`cache/external/`**, seul dossier exposé par le FileProvider non exporté, avec des noms UUID et sans sauvegarde. Elles sont supprimées à la reprise de l’activité, à la déconnexion et au changement de compte/site. Le démarrage purge tout fichier âgé d’au moins **cinq minutes**, y compris les anciens dossiers `documents/` et `photos/`. Une capture réussie est déplacée avant la reprise de l’activité dans `cache/document_work/`, inaccessible au FileProvider ; sa source est supprimée dès la copie de travail créée et le travail est supprimé en fin d’envoi, succès ou erreur. Une capture annulée ou impossible est supprimée immédiatement, ainsi qu’un téléchargement qu’aucun lecteur ne peut ouvrir. Aucun document ni photo n’est mis en file hors ligne : aucun fichier en clair n’y est conservé. Une application externe peut toutefois garder sa propre copie ou un descripteur ouvert ; la suppression ne garantit pas l’effacement physique sur mémoire flash.
+Les copies nécessaires aux applications externes restent temporairement en clair dans **`cache/external/`**, seul dossier exposé par le FileProvider non exporté, avec des noms UUID et sans sauvegarde. Elles sont supprimées à la reprise de l’activité, à la déconnexion et au changement de compte/site. Une capture photo en cours (préfixe `capture-`) échappe à la suppression à la reprise : Android peut recréer l’activité (rotation dans l’appareil photo) et ne livrer le résultat qu’après ; ce résultat la déplace ou la supprime, à défaut la purge du démarrage. Le démarrage purge tout fichier âgé d’au moins **cinq minutes**, y compris les anciens dossiers `documents/` et `photos/`. Une capture réussie est déplacée avant la reprise de l’activité dans `cache/document_work/`, inaccessible au FileProvider ; sa source est supprimée dès la copie de travail créée et le travail est supprimé en fin d’envoi, succès ou erreur. Une capture annulée ou impossible est supprimée immédiatement, ainsi qu’un téléchargement qu’aucun lecteur ne peut ouvrir. Aucun document ni photo n’est mis en file hors ligne : aucun fichier en clair n’y est conservé. Une application externe peut toutefois garder sa propre copie ou un descripteur ouvert ; la suppression ne garantit pas l’effacement physique sur mémoire flash.
 
 Le delta utilise **`GET /api/offline/snapshot?since=...`**, après synchronisation. `full` remplace les collections de référence ; les `deleted_at` deviennent des tombstones ; `intervention_ids` retire les interventions qui ne sont plus visibles. Les techniciens sont remplacés pour chaque intervention reçue, même avec une liste vide. Les modifications locales en attente gardent leur projection jusqu’à résolution. Les pièces consommées, fichiers et photos ne sont pas mis en file hors ligne : ils nécessitent le réseau.
 

@@ -886,3 +886,57 @@ async fn base_creee_par_sqlx_08_ouverte_sans_rejouer_les_migrations() {
     verifier_integrite(&pool).await;
     apex_core::db::close(&pool).await;
 }
+
+/// Base 0.9.0 (schéma 0019) : la migration 0020 n'ajoute que des index, sans toucher aux données.
+#[tokio::test]
+async fn base_0019_mise_a_niveau_ajoute_les_index_sans_perte() {
+    let dossier = TempDir::new("upgrade-0019");
+    let base = dossier.path.join("apex-maint.db");
+    let pool = connexion(&base, true).await;
+    let mut anciennes = sqlx::migrate!("../apex-core/migrations");
+    anciennes.migrations = apex_core::db::MIGRATOR
+        .iter()
+        .filter(|m| m.version <= 19)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    anciennes.run(&pool).await.expect("migrations 0001 à 0019");
+    let empreinte = apex_core::domain::password::hash_password(MOT_DE_PASSE).expect("hachage");
+    sqlx::raw_sql(AssertSqlSafe(DONNEES.replace("@HASH@", &empreinte)))
+        .execute(&pool)
+        .await
+        .expect("peuplement au schéma 0019");
+    pool.close().await;
+
+    let pool = connexion(&base, false).await;
+    let mut avant = BTreeMap::new();
+    for (table, noms) in colonnes(&pool).await {
+        let contenu = lignes(&pool, &table, &noms).await;
+        avant.insert(table, (noms, contenu));
+    }
+    pool.close().await;
+
+    let pool = apex_core::db::open(Some(&base))
+        .await
+        .expect("mise à niveau");
+    assert_eq!(version_schema(&pool).await, apex_core::db::schema_version());
+    for (table, (noms, contenu)) in &avant {
+        assert_eq!(
+            &lignes(&pool, table, noms).await,
+            contenu,
+            "table {table} modifiée"
+        );
+    }
+    verifier_integrite(&pool).await;
+    pool.close().await;
+
+    let pool = connexion(&base, false).await;
+    let index: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_interventions_parent','idx_interventions_recent','idx_interventions_site_recent','idx_stock_movements_recent','idx_interventions_reported_all','idx_interventions_completed','idx_interventions_open','idx_stock_reservations_part','idx_equipments_parent','idx_interventions_equipment','idx_maintenance_plans_equipment','idx_documents_entity_id')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(index, 12);
+    pool.close().await;
+}

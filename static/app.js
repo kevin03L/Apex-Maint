@@ -120,6 +120,15 @@ function roleBadgeClass(role) {
   }
 }
 
+/** Numéro de la dernière demande partie, par liste. */
+const listRequests = new Map();
+/** Jeton d'une lecture : devient faux dès qu'une plus récente est partie pour la même liste. */
+function latestRequest(key) {
+  const number = (listRequests.get(key) || 0) + 1;
+  listRequests.set(key, number);
+  return () => listRequests.get(key) === number;
+}
+
 /** Gestionnaire de délai de saisie (debounce) par clé unique. */
 const debounceTimers = new Map();
 function debounce(key, fn, delayMs = 300) {
@@ -735,6 +744,9 @@ function renderSiteFormField(selectedId = '') {
  * Intercepte les erreurs 401 pour ramener à l'écran de connexion et les erreurs
  * 403 avec code password_change_required pour imposer le changement de mot de passe.
  */
+/** Délai maximal d'une lecture : au-delà, le serveur est tenu pour injoignable. */
+const API_READ_TIMEOUT_MS = 60000;
+
 async function api(path, options = {}) {
   const headers = { Accept: 'application/json', ...(options.headers || {}) };
   const fetchOpts = {
@@ -746,6 +758,11 @@ async function api(path, options = {}) {
   if (fetchOpts.body && typeof fetchOpts.body === 'object' && !(fetchOpts.body instanceof FormData) && !(fetchOpts.body instanceof Blob)) {
     headers['Content-Type'] = 'application/json';
     fetchOpts.body = JSON.stringify(fetchOpts.body);
+  }
+
+  // Lectures seulement : une écriture coupée en route aurait peut-être abouti sur le serveur.
+  if (!fetchOpts.signal && (!fetchOpts.method || fetchOpts.method === 'GET')) {
+    fetchOpts.signal = AbortSignal.timeout?.(API_READ_TIMEOUT_MS);
   }
 
   let res;
@@ -1294,7 +1311,7 @@ const state = {
 
   entityDocuments: new Map(),
 
-  settingsTab: 'storage', // 'storage' | 'files' | 'labels'
+  settingsTab: 'general',
   storageBackends: [],
   documentSettings: null,
   labelSettings: null,
@@ -1432,6 +1449,33 @@ function isOffline() {
   return navigator.onLine === false || state.serverUnreachable === true;
 }
 
+/** Marque d'une déconnexion demandée sans serveur, à faire aboutir à la prochaine ouverture. */
+const PENDING_LOGOUT_KEY = 'apex_maint_pending_logout';
+
+function setPendingLogout(pending) {
+  try {
+    if (pending) localStorage.setItem(PENDING_LOGOUT_KEY, '1');
+    else localStorage.removeItem(PENDING_LOGOUT_KEY);
+  } catch (_) { /* stockage indisponible */ }
+}
+
+/** Faux tant qu'une déconnexion demandée hors ligne n'a pas pu atteindre le serveur. */
+async function finishPendingLogout() {
+  try {
+    if (localStorage.getItem(PENDING_LOGOUT_KEY) !== '1') return true;
+  } catch (_) {
+    return true;
+  }
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch (err) {
+    // 401 : la session est déjà morte. Toute autre erreur : on réessaiera.
+    if (err.status !== 401) return false;
+  }
+  setPendingLogout(false);
+  return true;
+}
+
 /** Durée pendant laquelle l'application se rouvre sans serveur après la dernière connexion. */
 const OFFLINE_SESSION_MS = 24 * 60 * 60 * 1000;
 
@@ -1491,6 +1535,10 @@ async function checkAuth() {
   await loadBranding();
   if (currentRoute() === 'reinitialiser') {
     showResetPasswordScreen();
+    return false;
+  }
+  if (!await finishPendingLogout()) {
+    showLoginScreen('Serveur indisponible : la déconnexion demandée sera terminée à son retour.');
     return false;
   }
   try {
@@ -1832,6 +1880,8 @@ async function handleLoginSubmit(form) {
       method: 'POST',
       body: { username, password },
     });
+    // La nouvelle session remplace l'ancienne : plus rien à révoquer.
+    setPendingLogout(false);
     // Après une déconnexion, les listes en mémoire appartiennent au compte précédent
     // (autres sites, autres droits) : la page est rechargée pour repartir d'un état vierge.
     if (state.staleSession) {
@@ -1918,8 +1968,9 @@ async function handleLogout() {
 
   try {
     await api('/api/auth/logout', { method: 'POST' });
-  } catch (_) {
-    // Si l'appel échoue, on continue la déconnexion locale
+  } catch (err) {
+    // La déconnexion locale se poursuit ; celle du serveur sera rejouée (cookie encore valide).
+    if (err.status !== 401) setPendingLogout(true);
   }
   state.staleSession = true;
   state.currentUser = null;
@@ -2525,6 +2576,8 @@ async function loadDashboard() {
 
   try {
     const layout = await api('/api/dashboard');
+    // Réponse arrivée après un changement d'écran : l'en-tête présent n'est plus le nôtre.
+    if (!container.isConnected) return;
     state.dashboardLayout = layout;
     state.dashboardSource = layout.source || 'role';
     state.dashboardCanCustomize = Boolean(layout.can_customize);
@@ -3325,11 +3378,13 @@ async function loadReportingFilterOptions() {
   if (!lineSel || !eqSel) return;
   const params = new URLSearchParams({ limit: '200' });
   if (state.reportingSiteId) params.set('site_id', state.reportingSiteId);
+  const isLatest = latestRequest('reporting-options');
   try {
     const [lines, eqs] = await Promise.all([
       api(`/api/production-lines?${params.toString()}`),
       api(`/api/equipments?${params.toString()}`),
     ]);
+    if (!isLatest()) return;
     const lineItems = lines && Array.isArray(lines.items) ? lines.items : [];
     const eqItems = eqs && Array.isArray(eqs.items) ? eqs.items : [];
     if (!lineItems.some(l => l.id === state.reportingLineId)) state.reportingLineId = '';
@@ -3347,6 +3402,7 @@ async function loadReportingData() {
   const container = document.getElementById('reportingTabContent');
   if (!container) return;
 
+  const isLatest = latestRequest('reporting');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Calcul des indicateurs en cours…</p>`;
 
   try {
@@ -3363,9 +3419,11 @@ async function loadReportingData() {
     }
 
     const res = await api(`/api/reports/${encodeURIComponent(tab)}?${query.toString()}`);
+    if (!isLatest()) return;
     state.reportingData = res ? res.data : null;
     renderReportingContent();
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du calcul du rapport : ${esc(err.message)}</p>`;
   } finally {
   }
@@ -3774,6 +3832,9 @@ async function loadAuditList(reset = false) {
   const container = document.getElementById('auditContainer');
   if (!container) return;
 
+  if (!reset && !state.auditNextCursor) return;
+  const isLatest = latestRequest('audit');
+
   if (reset) {
     state.auditItems = [];
     state.auditNextCursor = null;
@@ -3794,6 +3855,7 @@ async function loadAuditList(reset = false) {
     if (state.auditTo) query.set('to', state.auditTo);
 
     const res = await api(`/api/audit?${query.toString()}`);
+    if (!isLatest()) return;
     const items = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
     state.auditNextCursor = res && res.next_cursor ? res.next_cursor : null;
 
@@ -3807,9 +3869,10 @@ async function loadAuditList(reset = false) {
     state.auditLoading = false;
     renderAuditTable();
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement de l'audit : ${esc(err.message)}</p>`;
   } finally {
-    state.auditLoading = false;
+    if (isLatest()) state.auditLoading = false;
   }
 }
 
@@ -5132,6 +5195,9 @@ async function loadProductionLines(reset = true) {
   const container = document.getElementById('productionLinesContainer');
   if (!container && reset) return;
 
+  if (!reset && !state.productionLinesNextCursor) return;
+  const isLatest = latestRequest('production-lines');
+
   if (reset) {
     state.productionLines = [];
     state.productionLinesNextCursor = null;
@@ -5148,6 +5214,7 @@ async function loadProductionLines(reset = true) {
     if (!reset && state.productionLinesNextCursor) params.set('cursor', state.productionLinesNextCursor);
 
     const res = await api(`/api/production-lines?${params.toString()}`);
+    if (!isLatest()) return;
     const items = res && Array.isArray(res.items) ? res.items : [];
     const nextCursor = res ? res.next_cursor : null;
 
@@ -5158,6 +5225,7 @@ async function loadProductionLines(reset = true) {
     }
     state.productionLinesNextCursor = nextCursor;
   } catch (err) {
+    if (!isLatest()) return;
     if (container) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des lignes : ${esc(err.message)}</p>`;
     }
@@ -5493,9 +5561,12 @@ async function initEquipmentsPageView() {
   }
 }
 
-async function loadEquipmentsList(reset = true) {
+async function loadEquipmentsList(reset = true, { statuses = true } = {}) {
   const container = document.getElementById('equipmentsContainer');
   if (!container && reset) return;
+
+  if (!reset && !state.equipmentsNextCursor) return;
+  const isLatest = latestRequest('equipments');
 
   if (reset) {
     state.equipments = [];
@@ -5515,21 +5586,29 @@ async function loadEquipmentsList(reset = true) {
     if (!reset && state.equipmentsNextCursor) params.set('cursor', state.equipmentsNextCursor);
 
     const res = await api(`/api/equipments?${params.toString()}`);
+    if (!isLatest()) return;
     const items = res && Array.isArray(res.items) ? res.items : [];
     const nextCursor = res ? res.next_cursor : null;
 
     if (reset) {
+      // Tous les états, et pas seulement la première page : le filtre « à l'arrêt » s'y fie.
+      // Pendant la saisie d'une recherche, ceux déjà lus suffisent.
+      if (statuses || !state.equipmentSupervisionStatuses) {
+        try {
+          const supRes = await apiAllItems('/api/integration/statuses');
+          if (!isLatest()) return;
+          state.equipmentSupervisionStatuses = new Map(supRes.items.map(s => [s.equipment_id, s]));
+        } catch (_) {
+          if (!isLatest()) return;
+        }
+      }
       state.equipments = items;
-      try {
-        // Tous les états, et pas seulement la première page : le filtre « à l'arrêt » s'y fie.
-        const supRes = await apiAllItems('/api/integration/statuses');
-        state.equipmentSupervisionStatuses = new Map(supRes.items.map(s => [s.equipment_id, s]));
-      } catch (_) {}
     } else {
       state.equipments = state.equipments.concat(items);
     }
     state.equipmentsNextCursor = nextCursor;
   } catch (err) {
+    if (!isLatest()) return;
     if (container) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des équipements : ${esc(err.message)}</p>`;
     }
@@ -5679,11 +5758,13 @@ async function loadEquipmentsTree() {
   const container = document.getElementById('equipmentsContainer');
   if (!container) return;
 
+  const isLatest = latestRequest('equipments');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement de l'arborescence des équipements…</p>`;
 
   try {
     const siteParam = state.selectedSiteId ? `?site_id=${encodeURIComponent(state.selectedSiteId)}` : '';
     const tree = await api(`/api/equipments/tree${siteParam}`);
+    if (!isLatest()) return;
     state.equipmentsTree = Array.isArray(tree) ? tree : [];
 
     if (state.equipmentsTreeExpanded.size === 0 && state.equipmentsTree.length > 0) {
@@ -5692,6 +5773,7 @@ async function loadEquipmentsTree() {
       }
     }
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement de l'arborescence : ${esc(err.message)}</p>`;
     return;
   }
@@ -6545,11 +6627,13 @@ async function loadLocationsTree() {
   const container = document.getElementById('locationsContainer');
   if (!container) return;
 
+  const isLatest = latestRequest('locations');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement de l'arborescence des magasins…</p>`;
 
   try {
     const siteParam = state.selectedSiteId ? `?site_id=${encodeURIComponent(state.selectedSiteId)}` : '';
     const tree = await api(`/api/locations/tree${siteParam}`);
+    if (!isLatest()) return;
     state.locationsTree = Array.isArray(tree) ? tree : [];
 
     if (state.locationsTreeExpanded.size === 0 && state.locationsTree.length > 0) {
@@ -6558,6 +6642,7 @@ async function loadLocationsTree() {
       }
     }
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des emplacements : ${esc(err.message)}</p>`;
     return;
   }
@@ -6874,6 +6959,9 @@ async function loadSuppliers(reset = true) {
   const container = document.getElementById('suppliersContainer');
   if (!container && reset) return;
 
+  if (!reset && !state.suppliersNextCursor) return;
+  const isLatest = latestRequest('suppliers');
+
   if (reset) {
     state.suppliers = [];
     state.suppliersNextCursor = null;
@@ -6890,6 +6978,7 @@ async function loadSuppliers(reset = true) {
     if (!reset && state.suppliersNextCursor) params.set('cursor', state.suppliersNextCursor);
 
     const res = await api(`/api/suppliers?${params.toString()}`);
+    if (!isLatest()) return;
     const items = res && Array.isArray(res.items) ? res.items : [];
     const nextCursor = res ? res.next_cursor : null;
 
@@ -6900,6 +6989,7 @@ async function loadSuppliers(reset = true) {
     }
     state.suppliersNextCursor = nextCursor;
   } catch (err) {
+    if (!isLatest()) return;
     if (container) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des fournisseurs : ${esc(err.message)}</p>`;
     }
@@ -7332,6 +7422,9 @@ async function loadInterventionsList(reset = true) {
   const container = document.getElementById('interventionsContainer');
   if (!container && reset) return;
 
+  if (!reset && !state.interventionsNextCursor) return;
+  const isLatest = latestRequest('interventions');
+
   if (reset) {
     state.interventions = [];
     state.interventionsNextCursor = null;
@@ -7350,6 +7443,7 @@ async function loadInterventionsList(reset = true) {
     }
 
     const res = await api(`/api/interventions?${params.toString()}`);
+    if (!isLatest()) return;
     const items = res && Array.isArray(res.items) ? res.items : [];
     const nextCursor = res ? res.next_cursor : null;
 
@@ -7360,6 +7454,7 @@ async function loadInterventionsList(reset = true) {
     }
     state.interventionsNextCursor = nextCursor;
   } catch (err) {
+    if (!isLatest()) return;
     if (container) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des interventions : ${esc(err.message)}</p>`;
     }
@@ -9134,6 +9229,9 @@ async function loadPartsListView(reset = true) {
   const container = document.getElementById('stockTabContent');
   if (!container) return;
 
+  if (!reset && !state.partsNextCursor) return;
+  const isLatest = latestRequest('stock');
+
   if (reset) {
     state.parts = [];
     state.partsNextCursor = null;
@@ -9151,6 +9249,7 @@ async function loadPartsListView(reset = true) {
     params.set('limit', '25');
 
     const res = await api(`/api/parts?${params.toString()}`);
+    if (!isLatest()) return;
     const items = (Array.isArray(res) ? res : (res && res.items ? res.items : [])).map(adaptStock);
     state.partsNextCursor = res && res.next_cursor ? res.next_cursor : null;
 
@@ -9162,6 +9261,7 @@ async function loadPartsListView(reset = true) {
 
     renderPartsListView();
   } catch (err) {
+    if (!isLatest()) return;
     if (reset) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des pièces : ${esc(err.message)}</p>`;
     } else {
@@ -9289,6 +9389,7 @@ async function loadStockLevelsView() {
   const container = document.getElementById('stockTabContent');
   if (!container) return;
 
+  const isLatest = latestRequest('stock');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des niveaux de stock par emplacement…</p>`;
 
   try {
@@ -9301,12 +9402,14 @@ async function loadStockLevelsView() {
       state.locations && state.locations.length ? Promise.resolve(state.locations) : api(`/api/locations${state.selectedSiteId ? `?site_id=${encodeURIComponent(state.selectedSiteId)}` : ''}`)
     ]);
 
+    if (!isLatest()) return;
     state.stockLevels = (Array.isArray(stockRes) ? stockRes : (stockRes && stockRes.items ? stockRes.items : [])).map(adaptStock);
     if (Array.isArray(locRes)) state.locations = locRes;
     else if (locRes && Array.isArray(locRes.items)) state.locations = locRes.items;
 
     renderStockLevelsView();
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement du stock : ${esc(err.message)}</p>`;
   } finally {
   }
@@ -9410,6 +9513,9 @@ async function loadStockMovementsListView(reset = true) {
   const container = document.getElementById('stockTabContent');
   if (!container) return;
 
+  if (!reset && !state.stockMovementsNextCursor) return;
+  const isLatest = latestRequest('stock');
+
   if (reset) {
     state.stockMovements = [];
     state.stockMovementsNextCursor = null;
@@ -9424,6 +9530,7 @@ async function loadStockMovementsListView(reset = true) {
     params.set('limit', '25');
 
     const res = await api(`/api/stock/movements?${params.toString()}`);
+    if (!isLatest()) return;
     const items = (Array.isArray(res) ? res : (res && res.items ? res.items : [])).map(adaptStock);
     state.stockMovementsNextCursor = res && res.next_cursor ? res.next_cursor : null;
 
@@ -9435,6 +9542,7 @@ async function loadStockMovementsListView(reset = true) {
 
     renderStockMovementsListView();
   } catch (err) {
+    if (!isLatest()) return;
     if (reset) {
       container.innerHTML = `<p class="hint state-ko">Erreur lors du chargement des mouvements : ${esc(err.message)}</p>`;
     } else {
@@ -9573,6 +9681,7 @@ async function loadStockAlertsView() {
   const container = document.getElementById('stockTabContent');
   if (!container) return;
 
+  const isLatest = latestRequest('stock');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Analyse des niveaux de stock et recherche des alertes…</p>`;
 
   try {
@@ -9580,11 +9689,13 @@ async function loadStockAlertsView() {
     if (state.selectedSiteId) params.set('site_id', state.selectedSiteId);
 
     const res = await api(`/api/stock/alerts?${params.toString()}`);
+    if (!isLatest()) return;
     state.stockAlerts = (Array.isArray(res) ? res : (res && res.items ? res.items : [])).map(adaptStock);
     state.partsLowStockCount = state.stockAlerts.length;
 
     renderStockAlertsView();
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">Erreur lors de la détection des alertes : ${esc(err.message)}</p>`;
   } finally {
   }
@@ -11022,6 +11133,9 @@ async function loadMaintenancePlans(reset = true) {
   const container = document.getElementById('maintenancePlansTableContainer');
   if (!container) return;
 
+  if (!reset && !state.maintenancePlansNextCursor) return;
+  const isLatest = latestRequest('maintenance-plans');
+
   if (reset) {
     state.maintenancePlans = [];
     state.maintenancePlansNextCursor = null;
@@ -11048,6 +11162,7 @@ async function loadMaintenancePlans(reset = true) {
     }
 
     const res = await api(`/api/maintenance/plans?${params.toString()}`);
+    if (!isLatest()) return;
     const items = res && Array.isArray(res.items) ? res.items : [];
     state.maintenancePlansNextCursor = res ? res.next_cursor : null;
 
@@ -11060,9 +11175,10 @@ async function loadMaintenancePlans(reset = true) {
     state.maintenancePlansLoading = false;
     renderMaintenancePlansTable();
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement des plannings : ${esc(err.message)}</p>`;
   } finally {
-    state.maintenancePlansLoading = false;
+    if (isLatest()) state.maintenancePlansLoading = false;
   }
 }
 
@@ -11241,6 +11357,7 @@ async function loadMaintenanceSchedule() {
   const container = document.getElementById('scheduleContentContainer');
   if (!container) return;
 
+  const isLatest = latestRequest('maintenance-schedule');
   container.innerHTML = `<p class="hint">${icon('i-clock')} Chargement des échéances…</p>`;
 
   const range = state.maintenanceScheduleRange;
@@ -11271,6 +11388,7 @@ async function loadMaintenanceSchedule() {
     if (state.maintenancePlansEquipmentFilter) params.set('equipment_id', state.maintenancePlansEquipmentFilter);
 
     const data = await api(`/api/maintenance/schedule?${params.toString()}`);
+    if (!isLatest()) return;
     state.maintenanceScheduleEvents = Array.isArray(data) ? data : [];
 
     if (range === 'month') {
@@ -11279,6 +11397,7 @@ async function loadMaintenanceSchedule() {
       renderScheduleUpcomingListView();
     }
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement de la vue planning : ${esc(err.message)}</p>`;
   } finally {
   }
@@ -11832,6 +11951,8 @@ async function loadMorePlanOccurrences(planId) {
 
   try {
     const res = await api(`/api/maintenance/plans/${encodeURIComponent(targetId)}/occurrences?limit=25&cursor=${encodeURIComponent(state.currentPlanOccurrencesNextCursor)}`);
+    // La fiche d'un autre planning a pu être ouverte entre-temps.
+    if (state.currentPlanDetail && state.currentPlanDetail.id !== targetId) return;
     const newItems = res && Array.isArray(res.items) ? res.items : [];
     state.currentPlanOccurrencesNextCursor = res ? res.next_cursor : null;
     state.currentPlanOccurrences = state.currentPlanOccurrences.concat(newItems);
@@ -13533,6 +13654,9 @@ async function loadDocumentsList(reset = true) {
   const container = document.getElementById('documentsListContainer');
   if (!container) return;
 
+  if (!reset && !state.documentsNextCursor) return;
+  const isLatest = latestRequest('documents');
+
   if (reset) {
     state.documents = [];
     state.documentsNextCursor = null;
@@ -13553,6 +13677,7 @@ async function loadDocumentsList(reset = true) {
     }
 
     const res = await api(`/api/documents/search?${params.toString()}`);
+    if (!isLatest()) return;
     const rawList = Array.isArray(res) ? res : (res && Array.isArray(res.items) ? res.items : []);
     const items = rawList.map(adaptDocument);
     const nextCursor = res && res.next_cursor ? res.next_cursor : null;
@@ -13564,6 +13689,7 @@ async function loadDocumentsList(reset = true) {
     }
     state.documentsNextCursor = nextCursor;
   } catch (err) {
+    if (!isLatest()) return;
     container.innerHTML = `<p class="hint state-ko">${icon('i-alert')} Erreur lors du chargement des documents : ${esc(err.message)}</p>`;
     state.documentsLoading = false;
     return;
@@ -13905,6 +14031,8 @@ function settingsPage() {
     return accessDeniedPage();
   }
 
+  // L'onglet Stockage est réservé à l'administrateur, comme côté serveur.
+  if (!isAdmin() && state.settingsTab === 'storage') state.settingsTab = 'general';
   const tab = state.settingsTab || 'general';
 
   return `
@@ -13937,9 +14065,9 @@ function settingsPage() {
       <button type="button" class="tab-btn ${tab === 'audit' ? 'on' : ''}" data-action="switch-settings-tab" data-args="audit">
         ${icon('i-audit')} <span>Audit</span>
       </button>
-      <button type="button" class="tab-btn ${tab === 'storage' ? 'on' : ''}" data-action="switch-settings-tab" data-args="storage">
+      ${isAdmin() ? `<button type="button" class="tab-btn ${tab === 'storage' ? 'on' : ''}" data-action="switch-settings-tab" data-args="storage">
         ${icon('i-database')} <span>Stockage</span>
-      </button>
+      </button>` : ''}
       <button type="button" class="tab-btn ${tab === 'documents' ? 'on' : ''}" data-action="switch-settings-tab" data-args="documents">
         ${icon('i-folder')} <span>Types de fichiers</span>
       </button>
@@ -15803,7 +15931,7 @@ function renderSettingsBackupsView() {
         <div class="checkbox-group">
           <label class="checkbox-label">
             <input type="checkbox" name="backup_include_secret_key" ${s['backup.include_secret_key'] ? 'checked' : ''} ${!canEdit ? 'disabled' : ''} />
-            <span>Inclure la clé de chiffrement (<span class="mono">secret.key</span>) dans l'archive (recommandé si mot de passe configuré)</span>
+            <span>Inclure la clé de chiffrement (<span class="mono">secret.key</span>) dans l'archive (exige un mot de passe de sauvegarde)</span>
           </label>
         </div>
 
@@ -16537,6 +16665,8 @@ function initServiceWorker() {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
 
   navigator.serviceWorker.register('/sw.js').then(reg => {
+    // Version déjà installée lors d'une visite précédente : aucun « updatefound » ne viendra.
+    if (reg.waiting && navigator.serviceWorker.controller) showAppUpdateBanner(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const newWorker = reg.installing;
       if (!newWorker) return;
@@ -18108,6 +18238,17 @@ function handleGlobalClick(e) {
   }
 }
 
+/** Ignore un second envoi du même formulaire tant que le premier n'est pas terminé. */
+async function onceAtATime(form, task) {
+  if (form.dataset.busy) return;
+  form.dataset.busy = '1';
+  try {
+    await task();
+  } finally {
+    delete form.dataset.busy;
+  }
+}
+
 function handleGlobalSubmit(e) {
   const form = e.target.closest('form');
   if (!form) return;
@@ -18262,19 +18403,19 @@ function handleGlobalSubmit(e) {
       submitNewVersion(form);
       break;
     case 'editDocForm':
-      submitEditDocument(form);
+      onceAtATime(form, () => submitEditDocument(form));
       break;
     case 'createStorageForm':
-      submitCreateStorage(form);
+      onceAtATime(form, () => submitCreateStorage(form));
       break;
     case 'editStorageForm':
-      submitEditStorage(form);
+      onceAtATime(form, () => submitEditStorage(form));
       break;
     case 'settingsDocumentsForm':
-      submitSettingsDocuments(form);
+      onceAtATime(form, () => submitSettingsDocuments(form));
       break;
     case 'settingsLabelsForm':
-      submitSettingsLabels(form);
+      onceAtATime(form, () => submitSettingsLabels(form));
       break;
 
     // Phase 7
@@ -18368,7 +18509,7 @@ function handleGlobalInput(e) {
     debounce('production-lines-search', () => loadProductionLines(true), 300);
   } else if (action === 'filter-equipments-search') {
     state.equipmentsSearchQuery = input.value;
-    debounce('equipments-search', () => loadEquipmentsList(true), 300);
+    debounce('equipments-search', () => loadEquipmentsList(true, { statuses: false }), 300);
   } else if (action === 'filter-suppliers-search') {
     state.suppliersSearchQuery = input.value;
     debounce('suppliers-search', () => loadSuppliers(true), 300);
@@ -18422,6 +18563,8 @@ function handleGlobalChange(e) {
       initMaintenancePageView();
     } else if (r === 'documents') {
       loadDocumentsList(true);
+    } else if (r === 'planning' || r === 'referentiels') {
+      render();
     }
     return;
   }

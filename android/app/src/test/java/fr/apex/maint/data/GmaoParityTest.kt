@@ -30,7 +30,6 @@ class GmaoParityTest {
         override suspend fun operation(op: Operation) { queue.removeAll { it.id == op.id }; queue.add(op) }
         override suspend fun operations(scope: String) = queue.filter { it.scope == scope && it.deletedAt == null }
             .sortedWith(compareBy({ it.position }, { it.id }))
-        override fun watchOperations(scope: String) = flowOf(queue.toList())
         override suspend fun nextPosition(scope: String) = (queue.filter { it.scope == scope }.maxOfOrNull { it.position } ?: 0) + 1
         override suspend fun retire(scope: String, collection: String, at: String) {
             rows.replaceAll { if (it.scope == scope && it.collection == collection) it.copy(deletedAt = at) else it }

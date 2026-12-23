@@ -5,7 +5,19 @@
 'use strict';
 
 (() => {
-  const wizard = { meta: null, assistance: null, job: null, timer: null, saved: [] };
+  const wizard = { meta: null, assistance: null, job: null, timer: null, saved: [], follow: 0 };
+
+  const POLL_MS = 800;
+  /** Attentes successives après une coupure, avant de rendre la main à l'utilisateur. */
+  const RETRY_MS = [1000, 2000, 4000, 8000, 16000];
+  /** Coupure réseau, délai dépassé ou serveur momentanément indisponible. */
+  const isTransient = err => !err.status || err.status >= 500 || err.status === 408 || err.status === 429;
+
+  /** Arrête le suivi en cours : sa réponse, même tardive, sera ignorée. */
+  function stopFollowing() {
+    clearTimeout(wizard.timer);
+    wizard.follow += 1;
+  }
 
   const JOB_STATUS = {
     analyzed: 'À vérifier',
@@ -22,7 +34,7 @@
   const onPage = () => location.hash.startsWith('#/importation') && body();
 
   window.ApexPages.importation = async view => {
-    clearTimeout(wizard.timer);
+    stopFollowing();
     view.innerHTML = `${ApexUi.head('i-upload', 'Importation', 'Reprise des données d\'une autre GMAO : analyse, simulation puis exécution.')}
       <div id="importBody">${ApexUi.loading}</div>`;
     try {
@@ -40,6 +52,7 @@
 
   // ------------------------------------------------------------------ Étape 1
   async function showStart() {
+    stopFollowing();
     let history = [];
     try {
       history = await api(ApexUi.withSite('/api/imports'));
@@ -150,6 +163,7 @@
   }
 
   async function showMapping(job) {
+    stopFollowing();
     wizard.job = job;
     try {
       wizard.saved = await api('/api/imports/profiles');
@@ -289,26 +303,66 @@
     if (!await confirmDialog('Exécuter l\'import', `Écrire les données de « ${wizard.job.filename} » dans la base ?`, 'Exécuter')) return;
     closeModal();
     button.disabled = true;
-    showResult(await api(`/api/imports/${encodeURIComponent(wizard.job.id)}/execute`, { method: 'POST' }));
+    const id = wizard.job.id;
+    try {
+      showResult(await api(`/api/imports/${encodeURIComponent(id)}/execute`, { method: 'POST' }));
+    } catch (err) {
+      if (!isTransient(err)) {
+        button.disabled = false;
+        throw err;
+      }
+      // La demande a pu aboutir malgré la coupure : l'état du lot fait foi.
+      follow(id, RETRY_MS[0]);
+    }
   };
+
+  /** Relit le lot après `delay`, en patientant de plus en plus tant que le réseau manque. */
+  function follow(id, delay, failures = 0) {
+    stopFollowing();
+    const current = wizard.follow;
+    wizard.timer = setTimeout(async () => {
+      if (current !== wizard.follow || !onPage()) return;
+      let job;
+      try {
+        job = await api(`/api/imports/${encodeURIComponent(id)}`);
+      } catch (err) {
+        if (current !== wizard.follow || !onPage()) return;
+        if (isTransient(err) && failures < RETRY_MS.length) follow(id, RETRY_MS[failures], failures + 1);
+        else showInterrupted(id, err);
+        return;
+      }
+      if (current === wizard.follow) showResult(job);
+    }, delay);
+  }
+
+  function showInterrupted(id, err) {
+    body().innerHTML = `${steps(3)}
+      <div class="card" role="alert"><h2>Suivi interrompu</h2>
+        <div class="form-error">${icon('i-alert')}<span>${esc(err.message)}</span></div>
+        <p class="hint">L'import continue peut-être sur le serveur. Reprenez le suivi dès que la connexion est rétablie.</p></div>
+      <div class="toolbar-line">
+        <button type="button" class="btn" data-x="import-home">Nouvel import</button>
+        <button type="button" class="btn primary" data-x="import-resume" data-args="${jsArg(id)}">${icon('i-refresh')} <span>Reprendre le suivi</span></button>
+      </div>`;
+  }
+
+  ApexUi.clicks['import-resume'] = async id => showResult(await api(`/api/imports/${encodeURIComponent(id)}`));
 
   function showResult(job) {
     wizard.job = job;
-    clearTimeout(wizard.timer);
+    stopFollowing();
     if (!onPage()) return;
+    // Exécution jamais reçue par le serveur : retour à la correspondance, rien n'a été écrit.
+    if (job.status === 'analyzed') {
+      notify('L\'import n\'a pas démarré. Relancez la simulation puis l\'exécution.', 'error');
+      return showMapping(job);
+    }
     if (job.status === 'running') {
       body().innerHTML = `${steps(3)}
         <div class="card" role="status"><h2>Import en cours</h2>
           <progress class="wide" max="${esc(Math.max(job.total_rows, 1))}" value="${esc(job.processed_rows)}"></progress>
           <p>${esc(job.processed_rows)} ligne(s) sur ${esc(job.total_rows)}</p></div>`;
-      wizard.timer = setTimeout(async () => {
-        if (!onPage()) return;
-        try {
-          showResult(await api(`/api/imports/${encodeURIComponent(job.id)}`));
-        } catch (err) {
-          notify(err.message, 'error');
-        }
-      }, 800);
+      follow(job.id, POLL_MS);
       return;
     }
     const summary = job.report.result;

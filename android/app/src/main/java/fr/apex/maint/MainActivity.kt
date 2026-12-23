@@ -20,13 +20,14 @@ import fr.apex.maint.ui.*
 
 class MainActivity : ComponentActivity() {
     override fun onPause() {
+        (application as MaintApplication).container.visible.value = false
         (application as MaintApplication).container.temporary.paused()
         super.onPause()
     }
     override fun onResume() {
         super.onResume()
-        // Les résultats de capture sont distribués avant la reprise de l’activité.
         (application as MaintApplication).container.temporary.resumed()
+        (application as MaintApplication).container.visible.value = true
         (application as MaintApplication).container.refreshNetwork()
     }
     override fun onCreate(savedInstanceState: Bundle?) {

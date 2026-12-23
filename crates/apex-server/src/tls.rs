@@ -2,9 +2,8 @@
 use apex_config::model::TlsConfig;
 use axum_server::tls_rustls::RustlsConfig;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use rustls::pki_types::CertificateDer;
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use std::{
-    io::BufReader,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -89,16 +88,11 @@ pub fn validity(cert: &CertificateDer<'_>) -> Result<(DateTime<Utc>, DateTime<Ut
 
 pub fn load(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, String> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let chain = rustls_pemfile::certs(&mut BufReader::new(
-        std::fs::File::open(cert).map_err(error)?,
-    ))
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(error)?;
-    let key = rustls_pemfile::private_key(&mut BufReader::new(
-        std::fs::File::open(key).map_err(error)?,
-    ))
-    .map_err(error)?
-    .ok_or_else(|| error("Clé PEM absente"))?;
+    let chain = CertificateDer::pem_file_iter(cert)
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let key = PrivateKeyDer::from_pem_file(key).map_err(error)?;
     for cert in &chain {
         let (start, end) = validity(cert)?;
         if Utc::now() < start || Utc::now() > end {
@@ -113,7 +107,8 @@ pub fn load(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, String
     .with_no_client_auth()
     .with_single_cert(chain, key)
     .map_err(error)?;
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // HTTP/1.1 seul : voir `lenteur::proteger`.
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -270,7 +265,7 @@ pub fn self_signed(
         .ok()
         .and_then(|_| {
             let data = std::fs::read(&cert).ok()?;
-            let der = rustls_pemfile::certs(&mut data.as_slice()).next()?.ok()?;
+            let der = CertificateDer::pem_slice_iter(&data).next()?.ok()?;
             validity(&der).ok().map(|(_, end)| {
                 end <= Utc::now() + chrono::Duration::days(30)
                     || !same_names(&der, &params.subject_alt_names).unwrap_or(false)

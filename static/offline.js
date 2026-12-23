@@ -368,18 +368,6 @@ async function checkCacheOwner(currentUserId, currentSiteId, customIDB) {
   return { changed: ownerChanged || foreignOperations.length > 0, foreignOperations };
 }
 
-/** Supprime une opération de l'outbox. */
-async function removeOperation(opId, customIDB) {
-  const db = await openOfflineDB(customIDB);
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('outbox', 'readwrite');
-    const store = tx.objectStore('outbox');
-    const req = store.delete(opId);
-    req.onsuccess = () => resolve();
-    req.onerror = e => reject(e.target.error);
-  });
-}
-
 /**
  * Abandonne une opération. Abandonner une déclaration retire aussi les opérations qui
  * dépendaient de son identifiant provisoire (elles ne pourraient jamais aboutir) et
@@ -586,6 +574,9 @@ async function acknowledgeOperation(op, serverItem, pendingOps, customIDB) {
  */
 let syncRunning = null;
 
+/** Sans ce délai, une requête restée sans réponse bloquerait tous les envois suivants. */
+const SYNC_TIMEOUT_MS = 60000;
+
 /** Une seule synchronisation à la fois : un second appel attend le résultat de celle en cours. */
 function syncOutbox(fetchFn, currentUserId, currentSiteId, customIDB) {
   if (!syncRunning) {
@@ -647,7 +638,9 @@ async function runSync(fetchFn, currentUserId, currentSiteId, customIDB) {
       response = await fetchFn(op.url, {
         method: op.method,
         headers,
-        body: op.body ? JSON.stringify(op.body) : undefined
+        body: op.body ? JSON.stringify(op.body) : undefined,
+        // La clé d'idempotence rend le renvoi sans risque après un délai dépassé.
+        signal: AbortSignal.timeout?.(SYNC_TIMEOUT_MS)
       });
     } catch (netErr) {
       // Erreur réseau : arrêt de la boucle de synchronisation, la file reste en attente
@@ -992,7 +985,6 @@ if (typeof module !== 'undefined' && module.exports) {
     getConflictOperations,
     getUnsyncedOperations,
     checkCacheOwner,
-    removeOperation,
     abandonOperation,
     markOperationConflict,
     rewriteTemporaryId,
@@ -1024,7 +1016,6 @@ if (typeof window !== 'undefined') {
     getConflictOperations,
     getUnsyncedOperations,
     checkCacheOwner,
-    removeOperation,
     abandonOperation,
     markOperationConflict,
     rewriteTemporaryId,

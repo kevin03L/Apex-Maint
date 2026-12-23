@@ -31,40 +31,52 @@ fn input(base_url: &str) -> Save {
 
 /// Sert une seule réponse et renvoie la requête reçue.
 async fn mock(status: &str, body: String) -> (String, tokio::task::JoinHandle<String>) {
+    let (url, handle) = mock_sequence(vec![(status.to_string(), body)]).await;
+    let first = tokio::spawn(async move { handle.await.unwrap().remove(0) });
+    (url, first)
+}
+
+/// Sert les réponses dans l'ordre, une connexion chacune, et renvoie les requêtes reçues.
+async fn mock_sequence(
+    responses: Vec<(String, String)>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let status = status.to_string();
     let handle = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 4096];
-        loop {
-            let read = socket.read(&mut buffer).await.unwrap();
-            request.extend_from_slice(&buffer[..read]);
-            let text = String::from_utf8_lossy(&request).to_string();
-            if let Some((head, sent)) = text.split_once("\r\n\r\n") {
-                let length = head
-                    .lines()
-                    .find_map(|l| {
-                        l.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if sent.len() >= length {
+        let mut requests = Vec::new();
+        for (status, body) in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some((head, sent)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if sent.len() >= length {
+                        break;
+                    }
+                }
+                if read == 0 {
                     break;
                 }
             }
-            if read == 0 {
-                break;
-            }
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            requests.push(String::from_utf8_lossy(&request).to_string());
         }
-        let response = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
-        String::from_utf8_lossy(&request).to_string()
+        requests
     });
     (url, handle)
 }
@@ -393,4 +405,39 @@ fn cle_d_environnement_et_adresses_encapsulees() {
         assert!(local_ip(address.parse().unwrap()), "{address}");
     }
     assert!(forbidden_ip("64:ff9b:1::1".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn raisonnement_desactive_puis_reprise_sans_le_champ_pour_un_serveur_strict() {
+    let pool = crate::db::open(None).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::new(dir.path().into(), [1; 32]);
+    let refusal = r#"{"error":"unknown field reasoning_effort"}"#;
+    for status in ["400 Bad Request", "422 Unprocessable Entity"] {
+        let (url, server) = mock_sequence(vec![
+            (status.into(), refusal.into()),
+            ("200 OK".into(), chat(r#"{"ok":true}"#)),
+        ])
+        .await;
+        save(&pool, &store, &admin(), input(&url), None)
+            .await
+            .unwrap();
+        let result = test(&pool, &store, &admin()).await.unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        let requests = server.await.unwrap();
+        assert!(requests[0].contains(r#""reasoning_effort":"none""#));
+        assert!(!requests[1].contains("reasoning_effort"));
+    }
+    // Un second refus est rendu tel quel : pas de troisième essai.
+    let (url, server) = mock_sequence(vec![
+        ("400 Bad Request".into(), refusal.into()),
+        ("400 Bad Request".into(), refusal.into()),
+    ])
+    .await;
+    save(&pool, &store, &admin(), input(&url), None)
+        .await
+        .unwrap();
+    let result = test(&pool, &store, &admin()).await.unwrap();
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(server.await.unwrap().len(), 2);
 }

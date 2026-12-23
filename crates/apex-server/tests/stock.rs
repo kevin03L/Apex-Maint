@@ -1388,3 +1388,36 @@ fn isolation_inter_sites_et_permissions_rbac() {
         "Suppression d'un emplacement contenant du stock doit échouer en 409"
     );
 }
+
+#[test]
+fn quantites_et_prix_demesures_refuses() {
+    let srv = demo("stock-bornes");
+    let (cookie, _) = login(&srv, "responsable", "demo1234");
+    let (location, _) = create_location_hierarchy(&srv, &cookie, "BORNES");
+    let part = create_part(&srv, &cookie, "BORNES", "Pièce bornée", 100, None);
+    let movement = |quantity: i64, price: i64| {
+        srv.session_call(
+            "POST",
+            "/api/stock/movements",
+            Some(&cookie),
+            Some(&json!({
+                "part_id":part,"movement_type":"in","to_location_id":location,
+                "quantity":quantity,"unit_price_cents":price,"reason":"Bornes"
+            })),
+        )
+        .status
+    };
+    assert_eq!(movement(i64::MAX, 100), 400);
+    assert_eq!(movement(1, i64::MAX), 400);
+    assert_eq!(movement(1_000_000_000, 100), 201);
+    let adjustment = srv.session_call(
+        "POST",
+        "/api/stock/adjustments",
+        Some(&cookie),
+        Some(&json!({
+            "part_id":part,"location_id":location,"delta":i64::MIN,
+            "adjustment_kind":"inventaire","reason":"Bornes"
+        })),
+    );
+    assert_eq!(adjustment.status, 400, "{}", adjustment.text());
+}

@@ -965,8 +965,8 @@ pub fn intervention_sheet(
         let mut rows: Vec<Vec<String>> = parts
             .iter()
             .map(|p| {
-                let amount = p.quantity * p.unit_price_cents;
-                total += amount;
+                let amount = p.quantity.saturating_mul(p.unit_price_cents);
+                total = i64::saturating_add(total, amount);
                 vec![
                     p.part_reference.clone(),
                     p.part_name.clone(),

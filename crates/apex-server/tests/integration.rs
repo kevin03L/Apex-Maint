@@ -683,6 +683,23 @@ fn boite_noire_integration_supervision_cycle_complet() {
 
     // 12. Limitation de débit : 120 requêtes par minute par clé
     // 1 requête a déjà été faite avec token_b, en faire 119 autres pour atteindre 120, puis la 121ème répond 429
+    // Adresse bloquée par des clés refusées : la clé valide continue de passer.
+    let bad = [("Authorization", "Bearer apx_faux")];
+    let refused: Vec<u16> = (0..31)
+        .map(|_| {
+            request_with_headers(
+                server.port(),
+                "POST",
+                "/api/integrations/supervision/status",
+                None,
+                Some(&json!({"statuses": []})),
+                &bad,
+            )
+            .unwrap()
+            .status
+        })
+        .collect();
+    assert_eq!(refused.last(), Some(&429));
     for i in 1..=119 {
         let res = request_with_headers(
             server.port(),
@@ -835,4 +852,27 @@ fn tailles_corps_limite_lot_et_peremption() {
     )
     .unwrap();
     assert_eq!(r_huge.status, 413, "Corps > 1 Mo -> 413 Payload Too Large");
+}
+
+#[test]
+fn cles_refusees_limitees_par_adresse() {
+    let server = Server::start("it-refus");
+    let send = |token: &str| {
+        request_with_headers(
+            server.port(),
+            "POST",
+            "/api/integrations/supervision/counters",
+            None,
+            Some(&json!({"readings": []})),
+            &[("Authorization", &format!("Bearer {token}"))],
+        )
+        .unwrap()
+    };
+    // Un jeton mal formé est refusé sans consulter la base, même liaison désactivée.
+    for _ in 0..30 {
+        assert_eq!(send("apx_faux").status, 401);
+    }
+    let blocked = send("apx_faux");
+    assert_eq!(blocked.status, 429);
+    assert!(blocked.header("retry-after").is_some());
 }

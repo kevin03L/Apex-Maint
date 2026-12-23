@@ -8,6 +8,7 @@ mod cli;
 mod exploitation;
 mod http;
 mod instance;
+mod lenteur;
 mod logging;
 mod service;
 mod tls;

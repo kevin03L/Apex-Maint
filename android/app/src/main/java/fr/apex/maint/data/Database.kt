@@ -1,8 +1,6 @@
 package fr.apex.maint.data
 
 import androidx.room.*
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 
 @Entity(tableName = "snapshot", primaryKeys = ["scope", "collection", "id"])
 data class CacheRow(val scope: String, val collection: String, val id: String,
@@ -19,8 +17,6 @@ data class CacheRow(val scope: String, val collection: String, val id: String,
     @Upsert suspend fun operation(op: Operation)
     @Query("SELECT * FROM operations WHERE scope = :scope AND deletedAt IS NULL ORDER BY position, id")
     suspend fun operations(scope: String): List<Operation>
-    @Query("SELECT * FROM operations WHERE scope = :scope AND deletedAt IS NULL ORDER BY position, id")
-    fun watchOperations(scope: String): Flow<List<Operation>>
     @Query("SELECT COALESCE(MAX(position), 0) + 1 FROM operations WHERE scope = :scope")
     suspend fun nextPosition(scope: String): Long
     @Query("UPDATE snapshot SET deletedAt = :at WHERE scope = :scope AND collection = :collection")
@@ -49,10 +45,6 @@ class EncryptedDao(private val raw: MaintDao, private val cipher: PayloadCipher)
         body = cipher.encrypt(context(op), op.body), error = op.error?.let { cipher.encrypt(context(op) + ":error", it) }))
     override suspend fun operations(scope: String) = raw.operations(scope).map { op -> op.copy(
         body = cipher.decrypt(context(op), op.body), error = op.error?.let { cipher.decrypt(context(op) + ":error", it) }) }
-    override fun watchOperations(scope: String) = raw.watchOperations(scope).map { ops ->
-        ops.map { op -> op.copy(body = cipher.decrypt(context(op), op.body),
-            error = op.error?.let { cipher.decrypt(context(op) + ":error", it) }) }
-    }
     suspend fun protectLegacy(): Boolean {
         val rows = raw.allCache().filter { !it.payload.startsWith("gcm1:") }
         val ops = raw.allOperations().filter { !it.body.startsWith("gcm1:") }

@@ -42,6 +42,8 @@ flate2 = "1.1.9"
 url = "=2.5.9"
 # Lecture des fichiers d'import (XLSX/XLS)
 calamine = { version = "0.40.0", features = ["chrono"] }
+# Contrôle préalable des classeurs XLS (même version qu'infer)
+cfb = "0.7.3"
 
 [dev-dependencies]
 # Relecture indépendante des PDF produits (analyse, extraction du texte et rendu), en test seulement.

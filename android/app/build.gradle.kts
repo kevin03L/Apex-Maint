@@ -16,8 +16,8 @@ android {
         applicationId = "fr.apex.maint"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.9.0"
+        versionCode = 3
+        versionName = "0.9.1"
     }
     // Signature release : fichier hors dépôt (chemin par défaut ou APEX_MAINT_KEYSTORE_PROPERTIES).
     // Sans ce fichier, la variante release est produite non signée.
@@ -37,6 +37,11 @@ android {
             }
         }
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
+    }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {

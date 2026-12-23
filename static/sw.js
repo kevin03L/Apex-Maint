@@ -7,7 +7,7 @@
    ============================================================================ */
 'use strict';
 
-const CACHE_NAME = 'apex-maint-v0.9.0-1';
+const CACHE_NAME = 'apex-maint-v0.9.1-a66f7ddc';
 
 const STATIC_ASSETS = [
   '/',
@@ -28,13 +28,11 @@ const STATIC_ASSETS = [
 ];
 
 self.addEventListener('install', event => {
+  // Tout ou rien : si un seul fichier manque, l'installation échoue et l'ancienne version reste
+  // en service. « reload » écarte le cache HTTP, qui pourrait mêler deux versions.
   event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => {
-      return cache.addAll(STATIC_ASSETS).catch(err => {
-        // En cas d'échec sur une ressource facultative, continuer
-        console.warn('Pré-chargement partiel du cache statique:', err);
-      });
-    })
+    caches.open(CACHE_NAME).then(cache =>
+      cache.addAll(STATIC_ASSETS.map(path => new Request(path, { cache: 'reload' }))))
   );
 });
 
@@ -61,43 +59,24 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Pour les requêtes de navigation (HTML de la page)
-  if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request).catch(async () => {
-        const cache = await caches.open(CACHE_NAME);
-        const match = await cache.match('/index.html') || await cache.match('/');
-        return match || new Response('Hors-ligne : interface non disponible en cache.', {
-          status: 503,
-          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-        });
-      })
-    );
+  // La page et ses fichiers viennent tous du cache de cette version, jamais rafraîchi fichier
+  // par fichier : une nouvelle version arrive entière, avec un nouveau CACHE_NAME.
+  const navigation = event.request.mode === 'navigate';
+  if (!navigation && !STATIC_ASSETS.includes(url.pathname)) {
     return;
   }
 
-  // Pour les ressources statiques : Cache d'abord, puis réseau avec mise à jour du cache
   event.respondWith(
-    caches.match(event.request).then(cached => {
-      if (cached) {
-        // En arrière-plan, tenter de mettre à jour le cache statique si en ligne
-        fetch(event.request).then(response => {
-          if (response && response.status === 200 && response.type === 'basic') {
-            const respClone = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(event.request, respClone));
-          }
-        }).catch(() => {
-          // Ignorer les erreurs réseau en arrière-plan
+    caches.open(CACHE_NAME).then(async cache => {
+      const path = navigation && url.pathname === '/' ? '/index.html' : url.pathname;
+      const cached = await cache.match(path);
+      if (cached) return cached;
+      return fetch(event.request).catch(async error => {
+        if (!navigation) throw error;
+        return await cache.match('/index.html') || new Response('Hors-ligne : interface non disponible en cache.', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
         });
-        return cached;
-      }
-      return fetch(event.request).then(response => {
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
-        }
-        const respClone = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, respClone));
-        return response;
       });
     })
   );

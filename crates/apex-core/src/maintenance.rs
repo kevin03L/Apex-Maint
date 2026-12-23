@@ -132,10 +132,26 @@ pub fn last_day_of_month(year: i32, month: u32) -> u32 {
         .unwrap_or(30)
 }
 
+/// Années admises pour une échéance : hors de cette plage, le calcul des pas sort des bornes
+/// du calendrier et une clôture inscrirait des milliers d'échéances manquées.
+pub(crate) const CALENDAR_YEARS: std::ops::RangeInclusive<i32> = 1900..=2200;
+
 fn validate_calendar_date(value: &str) -> Result<String, MaintError> {
     NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
+        .ok()
+        .filter(|date| CALENDAR_YEARS.contains(&date.year()))
         .map(|date| date.format("%Y-%m-%d").to_string())
-        .map_err(|_| MaintError::BadRequest("Date calendaire invalide (AAAA-MM-JJ attendu)".into()))
+        .ok_or_else(|| {
+            MaintError::BadRequest("Date calendaire invalide (AAAA-MM-JJ attendu)".into())
+        })
+}
+
+/// Vrai si l'échéance entre dans son délai d'anticipation.
+fn within_lead(due: NaiveDate, lead_days: i64, today: NaiveDate) -> bool {
+    // Une date stockée aux bornes du calendrier ne doit pas faire paniquer la tâche de fond.
+    Duration::try_days(lead_days.max(0))
+        .and_then(|lead| due.checked_sub_signed(lead))
+        .is_none_or(|start| start <= today)
 }
 
 /// Premier pas proche de la borne, en conservant le jour d'ancrage pour les mois.
@@ -159,6 +175,13 @@ fn calendar_step_at(
     }
 }
 
+/// Décalage en jours sans panique : hors bornes, la date d'ancrage est conservée.
+fn shift_days(anchor: NaiveDate, days: i64) -> NaiveDate {
+    Duration::try_days(days)
+        .and_then(|delta| anchor.checked_add_signed(delta))
+        .unwrap_or(anchor)
+}
+
 /// Calcule la n-ième date ancrée d'un calendrier fixe (step >= 0 ou relatif).
 ///
 /// Pour les mois et les années, le jour est ramené au dernier jour du mois si besoin :
@@ -170,11 +193,11 @@ pub fn step_calendar_date(
     step: i32,
 ) -> NaiveDate {
     match frequency {
-        Frequency::Daily => anchor + Duration::days(step as i64),
-        Frequency::Weekly => anchor + Duration::weeks(step as i64),
+        Frequency::Daily => shift_days(anchor, i64::from(step)),
+        Frequency::Weekly => shift_days(anchor, i64::from(step) * 7),
         Frequency::IntervalDays => {
             let interval = interval_days.unwrap_or(1).max(1);
-            anchor + Duration::days(step as i64 * interval)
+            shift_days(anchor, i64::from(step).saturating_mul(interval))
         }
         Frequency::Monthly => {
             let y0 = anchor.year();
@@ -240,17 +263,22 @@ pub fn advance_calendar(
     current_due_date: NaiveDate,
     today: NaiveDate,
 ) -> AdvanceCalendarResult {
+    let date = |step| step_calendar_date(anchor, frequency, interval_days, step);
+    // Dernier pas à `bound` au plus, atteint directement depuis son voisinage : un ancrage
+    // ancien ne coûte pas des dizaines de milliers d'itérations.
+    let near = |bound| (calendar_step_at(anchor, frequency, interval_days, bound) - 1).max(0);
+
     // 1. Trouver le step tel que date(step) > current_due_date
-    let mut step = 0;
-    while step_calendar_date(anchor, frequency, interval_days, step) <= current_due_date {
-        step += 1;
-        // Garde-fou
-        if step > 50000 {
+    let mut step = near(current_due_date);
+    // Garde-fou : deux ou trois pas suffisent depuis le voisinage.
+    for _ in 0..4 {
+        if date(step) > current_due_date {
             break;
         }
+        step += 1;
     }
 
-    let first_next = step_calendar_date(anchor, frequency, interval_days, step);
+    let first_next = date(step);
 
     if first_next > today {
         return AdvanceCalendarResult {
@@ -260,22 +288,20 @@ pub fn advance_calendar(
     }
 
     // first_next <= today : avancer tant que date(step + 1) <= today
-    let mut missed = Vec::new();
-    let mut k = step;
-
-    while step_calendar_date(anchor, frequency, interval_days, k + 1) <= today {
-        missed.push(step_calendar_date(anchor, frequency, interval_days, k));
-        k += 1;
-        if k > 50000 {
+    let mut k = near(today).max(step);
+    for _ in 0..4 {
+        if date(k + 1) > today {
             break;
         }
+        k += 1;
     }
 
-    let last_past = step_calendar_date(anchor, frequency, interval_days, k);
+    // Même borne que pour les compteurs : seules les échéances les plus récentes sont gardées.
+    let kept = i64::from(k - step).min(MAX_MISSED_COUNTERS) as i32;
 
     AdvanceCalendarResult {
-        next_due_date: last_past,
-        missed_dates: missed,
+        next_due_date: date(k),
+        missed_dates: (k - kept..k).map(date).collect(),
     }
 }
 
@@ -286,7 +312,8 @@ pub struct AdvanceCounterResult {
     pub missed_counters: Vec<i64>,
 }
 
-/// Nombre maximal d'échéances manquées enregistrées une à une lors d'un rattrapage de compteur.
+/// Nombre maximal d'échéances manquées enregistrées une à une lors d'un rattrapage (compteur
+/// ou calendrier).
 /// Au-delà, seules les plus récentes sont conservées : un saut aberrant du compteur (saisie ou
 /// relevé Supervision) ne doit ni épuiser la mémoire ni retenir le verrou d'écriture.
 pub const MAX_MISSED_COUNTERS: i64 = 1000;
@@ -1288,7 +1315,7 @@ fn compute_plan_state(r: &RawPlanRow, today: NaiveDate) -> PlanState {
 
         if cur >= due {
             PlanState::Overdue
-        } else if cur >= due - lead {
+        } else if cur >= due.saturating_sub(lead) {
             PlanState::DueSoon
         } else {
             PlanState::Ok
@@ -1761,7 +1788,7 @@ pub async fn create_plan(
     .bind(lead_counter)
     .bind(auto_generate)
     .bind(active)
-    .bind(input.estimated_minutes)
+    .bind(input.estimated_minutes.map(|v| v.clamp(0, 525_600)))
     .bind(&input.default_technician_id)
     .bind(&now)
     .bind(&now)
@@ -2038,7 +2065,7 @@ pub async fn update_plan(
     match input.estimated_minutes {
         PatchField::Absent => {}
         PatchField::Null => estimated_minutes = None,
-        PatchField::Value(v) => estimated_minutes = Some(v.max(0)),
+        PatchField::Value(v) => estimated_minutes = Some(v.clamp(0, 525_600)),
     }
 
     let mut default_technician_id = current.default_technician_id.clone();
@@ -2252,7 +2279,7 @@ async fn do_generate_in_tx(
                 .next_due_date
                 .as_deref()
                 .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-                .is_some_and(|d| d - Duration::days(fresh.lead_days) <= Local::now().date_naive())
+                .is_some_and(|d| within_lead(d, fresh.lead_days, Local::now().date_naive()))
         };
         if fresh.open_occ_id.is_some() || !due {
             return Err(MaintError::Conflict(
@@ -2867,6 +2894,31 @@ pub async fn get_schedule(
 
     let plans: Vec<RawPlanRow> = qb.build_query_as().fetch_all(pool).await?;
 
+    // Occurrences réelles de tous les plannings en une seule requête.
+    #[derive(FromRow)]
+    struct OccRow {
+        plan_id: String,
+        due_date: String,
+        status: String,
+        intervention_id: Option<String>,
+    }
+    let ids: Vec<&str> = plans.iter().map(|p| p.id.as_str()).collect();
+    let rows: Vec<OccRow> = sqlx::query_as(
+        "SELECT plan_id, due_date, status, intervention_id FROM maintenance_occurrences WHERE plan_id IN (SELECT value FROM json_each(?)) AND due_date IS NOT NULL AND due_date BETWEEN ? AND ? AND deleted_at IS NULL ORDER BY plan_id, due_date",
+    )
+    .bind(serde_json::json!(ids).to_string())
+    .bind(from_str)
+    .bind(to_str)
+    .fetch_all(pool)
+    .await?;
+    let mut occurrences: std::collections::HashMap<String, Vec<OccRow>> = Default::default();
+    for row in rows {
+        occurrences
+            .entry(row.plan_id.clone())
+            .or_default()
+            .push(row);
+    }
+
     let mut calendar_entries: Vec<ScheduleEntry> = Vec::new();
     let mut counter_entries: Vec<ScheduleEntry> = Vec::new();
 
@@ -2890,7 +2942,7 @@ pub async fn get_schedule(
         if freq == Frequency::Counter {
             let cur = p.counter_current_value.unwrap_or(0);
             let due = p.next_due_counter.unwrap_or(0);
-            let remaining = due - cur;
+            let remaining = due.saturating_sub(cur);
 
             let status = if p.open_occ_id.is_some() {
                 "generated"
@@ -2911,25 +2963,7 @@ pub async fn get_schedule(
         } else {
             // Plannings calendaires :
             // 1. Occurrences réelles passées/présentes dans [from, to]
-            #[derive(Debug, FromRow)]
-            struct OccRow {
-                due_date: String,
-                status: String,
-                intervention_id: Option<String>,
-            }
-
-            let real_occs: Vec<OccRow> = sqlx::query_as(
-                r#"
-                SELECT due_date, status, intervention_id
-                FROM maintenance_occurrences
-                WHERE plan_id = ? AND due_date IS NOT NULL AND due_date BETWEEN ? AND ? AND deleted_at IS NULL
-                "#,
-            )
-            .bind(&p.id)
-            .bind(from_str)
-            .bind(to_str)
-            .fetch_all(pool)
-            .await?;
+            let real_occs = occurrences.remove(&p.id).unwrap_or_default();
 
             let mut processed_dates = std::collections::HashSet::new();
 
@@ -3059,11 +3093,11 @@ pub async fn process_auto_generation(pool: &SqlitePool) {
             let due = p.next_due_counter.unwrap_or(0);
             let lead = p.lead_counter;
 
-            counter_active && (cur >= due - lead)
+            counter_active && (cur >= due.saturating_sub(lead))
         } else if let Some(due_str) = &p.next_due_date {
             if let Ok(due_date) = NaiveDate::parse_from_str(due_str, "%Y-%m-%d") {
                 let lead = p.lead_days;
-                due_date - Duration::days(lead) <= today
+                within_lead(due_date, lead, today)
             } else {
                 false
             }
@@ -3088,6 +3122,12 @@ async fn try_auto_generation(
     log_errors: bool,
 ) {
     let Ok(mut tx) = pool.begin_with("BEGIN IMMEDIATE").await else {
+        if log_errors {
+            tracing::warn!(
+                "Génération automatique reportée pour {} : base occupée",
+                plan.code
+            );
+        }
         return;
     };
     let open: i64 = sqlx::query_scalar("SELECT count(*) FROM maintenance_occurrences WHERE plan_id=? AND site_id=? AND status='generated' AND deleted_at IS NULL")
@@ -3123,7 +3163,10 @@ pub async fn process_auto_generation_for_counter(pool: &SqlitePool, counter_id: 
         .await
     {
         Ok(p) => p,
-        Err(_) => return,
+        Err(e) => {
+            tracing::warn!("Lecture des plannings du compteur impossible : {e}");
+            return;
+        }
     };
 
     for p in plans {
@@ -3136,7 +3179,7 @@ pub async fn process_auto_generation_for_counter(pool: &SqlitePool, counter_id: 
         let due = p.next_due_counter.unwrap_or(0);
         let lead = p.lead_counter;
 
-        if counter_active && (cur >= due - lead) {
+        if counter_active && (cur >= due.saturating_sub(lead)) {
             let actor = Actor::new("", Some(p.site_id.clone()), crate::Role::Admin, []);
             try_auto_generation(pool, &actor, &p, false).await;
         }
@@ -3508,5 +3551,26 @@ mod tests {
         let remaining = old_due - old_val;
         let new_due = new_reading + remaining;
         assert_eq!(new_due, 50);
+    }
+
+    #[test]
+    fn dates_extremes_sans_panique_et_rattrapage_borne() {
+        for refused in ["1899-12-31", "2201-01-01", "+262142-12-31", "-262143-01-01"] {
+            assert!(validate_calendar_date(refused).is_err(), "{refused}");
+        }
+        let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        // Valeurs qu'une base antérieure peut contenir : ni panique ni boucle sans fin.
+        for frequency in [Frequency::Daily, Frequency::Weekly, Frequency::IntervalDays] {
+            for anchor in [NaiveDate::MIN, NaiveDate::MAX] {
+                advance_calendar(anchor, frequency, Some(3650), anchor, today);
+            }
+        }
+        assert!(within_lead(NaiveDate::MIN, 365, today));
+        // Plan quotidien resté des décennies sans clôture : échéances récentes seulement.
+        let anchor = NaiveDate::from_ymd_opt(1900, 1, 1).unwrap();
+        let result = advance_calendar(anchor, Frequency::Daily, None, anchor, today);
+        assert_eq!(result.next_due_date, today);
+        assert_eq!(result.missed_dates.len(), MAX_MISSED_COUNTERS as usize);
+        assert_eq!(result.missed_dates.last(), today.pred_opt().as_ref());
     }
 }

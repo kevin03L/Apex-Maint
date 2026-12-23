@@ -48,6 +48,16 @@ pub fn routes() -> Router<AppState> {
         .route("/counters/:id/external-ref", patch(counter_ref))
         .route("/integration/supervision-status", get(widget))
 }
+const MAX_REFUSED_PER_MINUTE: u32 = 30;
+fn too_many(start: Instant, message: &str) -> Response {
+    let retry = 60 - start.elapsed().as_secs().min(59);
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [("retry-after", retry.to_string())],
+        Json(json!({"error":true,"message":message})),
+    )
+        .into_response()
+}
 /// Appelé avant la garde de session/CSRF et exclusivement pour les deux routes documentées.
 pub async fn guard(state: &AppState, mut req: Request, next: Next) -> Response {
     let path = req
@@ -74,9 +84,26 @@ pub async fn guard(state: &AppState, mut req: Request, next: Next) -> Response {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(p)| p.ip().to_string())
         .unwrap_or_default();
+    // Les clés refusées sont comptées par adresse. Une clé valide passe toujours : derrière un
+    // proxy, des essais anonymes ne doivent pas couper la liaison.
+    let failures = format!("refus:{ip}");
     let principal = match integration::authenticate(&state.pool, token, scope, &ip).await {
         Ok(p) => p,
-        Err(e) => return ApiError::from(e).into_response(),
+        Err(e) => {
+            if matches!(e, MaintError::Unauthorized(_)) {
+                let mut rates = state.integration_rates.lock().await;
+                rates.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(60));
+                // Table bornée : au-delà, les nouvelles adresses ne sont plus suivies.
+                if rates.len() < 10_000 || rates.contains_key(&failures) {
+                    let (start, count) = rates.entry(failures).or_insert((Instant::now(), 0));
+                    if *count >= MAX_REFUSED_PER_MINUTE {
+                        return too_many(*start, "Trop de clés refusées depuis cette adresse");
+                    }
+                    *count += 1;
+                }
+            }
+            return ApiError::from(e).into_response();
+        }
     };
     let mut rates = state.integration_rates.lock().await;
     rates.retain(|_, (since, _)| since.elapsed() < Duration::from_secs(60));
@@ -84,13 +111,7 @@ pub async fn guard(state: &AppState, mut req: Request, next: Next) -> Response {
         .entry(principal.key_id.clone())
         .or_insert((Instant::now(), 0));
     if *count >= 120 {
-        let retry = 60 - start.elapsed().as_secs().min(59);
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            [("retry-after", retry.to_string())],
-            Json(json!({"error":true,"message":"Limite de 120 requêtes par minute atteinte"})),
-        )
-            .into_response();
+        return too_many(*start, "Limite de 120 requêtes par minute atteinte");
     }
     *count += 1;
     drop(rates);

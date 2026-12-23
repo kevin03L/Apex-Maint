@@ -585,6 +585,7 @@ fn stockage_historique_secret_et_integrite() {
     let eq = equipment(&s, &resp, "DOC-STORAGE");
     let d = attach(&s, &resp, "equipment", &eq, "notice.pdf", PDF1).json();
     let id = d["id"].as_str().unwrap();
+    call(&s, &resp, "GET", "/api/settings/storage", None, 403);
     let initial = call(&s, &admin, "GET", "/api/settings/storage", None, 200);
     let initial_id = initial[0]["id"].as_str().unwrap();
     let folder = s.dir().join("autre-stockage");

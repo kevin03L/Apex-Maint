@@ -142,6 +142,7 @@ pub fn router(state: AppState, web_dir: &FsPath) -> Router {
     Router::new()
         .nest("/api", api_router)
         .fallback_service(static_service)
+        .layer(middleware::from_fn(crate::lenteur::corps))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             security_headers_middleware,

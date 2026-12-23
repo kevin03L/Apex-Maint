@@ -992,6 +992,7 @@ pub async fn create_intervention(
                 "La durée doit être positive ou nulle".into(),
             ));
         }
+        check_duration(dur)?;
         let start =
             normalize_date(input.started_at, "started_at")?.unwrap_or_else(|| reported_at.clone());
         let comp =
@@ -1922,6 +1923,7 @@ pub async fn set_technician_time(
             "La durée doit être positive ou nulle".into(),
         ));
     }
+    check_duration(input.duration_minutes)?;
 
     let is_assigned: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM intervention_technicians WHERE intervention_id = ? AND user_id = ?",
@@ -2332,6 +2334,15 @@ async fn fetch_technicians_for_interventions(
 }
 
 /// Assemble une intervention à partir de sa ligne brute et de ses relations.
+/// Borne haute des temps saisis (un an), identique à celle de l'import : les cumuls et les coûts
+/// restent représentables.
+fn check_duration(minutes: i64) -> Result<(), MaintError> {
+    if minutes > 525_600 {
+        return Err(MaintError::BadRequest("Durée trop grande".into()));
+    }
+    Ok(())
+}
+
 fn check_planned_minutes(value: Option<i64>) -> Result<Option<i64>, MaintError> {
     if value.is_some_and(|v| !(0..=525_600).contains(&v)) {
         return Err(MaintError::BadRequest("Durée prévue invalide".into()));

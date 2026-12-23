@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -26,7 +27,9 @@ class AppContainer(val context: Context) {
     val gate = Mutex()
     val settings = Settings(context)
     val secure = SecureStore(context)
-    val temporary = TemporaryFiles(context.cacheDir).apply { purgeExpired() }
+    val temporary = TemporaryFiles(context.cacheDir).apply { purgeDownloads(); purgeExpired() }
+    /** Activité au premier plan : seul moment où un document peut être ouvert. */
+    val visible = MutableStateFlow(false)
     private val stockConsumption = StockConsumption({ secure.get("stock_attempts") },
         { secure.put("stock_attempts", it) }) { api }
     val expired = MutableStateFlow(false)
@@ -86,10 +89,15 @@ class AppContainer(val context: Context) {
         if (apiInstance == null || expired.value) return@withLock
         if (session == null) secure.get("session")?.let { session = wire.decodeFromString<Session>(it) }
         if (session != null) {
-            try { acceptSession(wire.decodeFromJsonElement(requireNotNull(api.get("api/auth/me").checked()))) }
-            catch (e: IOException) { /* La dernière session connue autorise la lecture hors ligne. */ }
-            catch (e: ApiFailure) { if (e.status != 401) throw e }
+            // La dernière session connue ouvre le cache même si le serveur ne répond pas correctement.
             restoreActor()
+            try { acceptSession(wire.decodeFromJsonElement(requireNotNull(api.get("api/auth/me").checked()))) }
+            catch (_: IOException) { /* Lecture hors ligne. */ }
+            catch (_: SerializationException) { /* Page d'un portail ou d'un relais à la place de l'API. */ }
+            catch (e: ApiFailure) {
+                // Un refus explicite referme le cache ouvert ci-dessus.
+                if (e.status != 401 && e.status < 500 && e.status != 429) { actor = null; throw e }
+            }
         }
     }
     suspend fun saveServer(url: String) = gate.withLock {

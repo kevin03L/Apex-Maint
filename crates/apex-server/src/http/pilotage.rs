@@ -262,6 +262,17 @@ async fn reset_confirm(
     reset::confirm(&s.pool, &input.token, input.new_password).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+/// Lignes au plus dans un PDF (les listes sont déjà bornées à la lecture, pas les rapports).
+const MAX_PDF_ROWS: usize = 5000;
+/// Génération de fichier hors des fils de l'exécuteur asynchrone.
+async fn blocking<F>(job: F) -> std::result::Result<Vec<u8>, MaintError>
+where
+    F: FnOnce() -> std::result::Result<Vec<u8>, MaintError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|e| MaintError::Internal(format!("Génération du fichier : {e}")))?
+}
 async fn download(
     s: &AppState,
     session: &Session,
@@ -290,14 +301,30 @@ async fn download(
                 )),
             )
         }
-        "xlsx" => (
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            axum::body::Body::from(exports::xlsx(&headers, &table)?),
-        ),
-        "pdf" => (
-            "application/pdf",
-            axum::body::Body::from(exports::pdf(name, &headers, &table, landscape)?),
-        ),
+        "xlsx" | "pdf" => {
+            if format == "pdf" && rows.len() > MAX_PDF_ROWS {
+                return Err(MaintError::PayloadTooLarge(format!(
+                    "Export PDF limité à {MAX_PDF_ROWS} lignes ; affinez les filtres"
+                ))
+                .into());
+            }
+            let mime = if format == "xlsx" {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            } else {
+                "application/pdf"
+            };
+            let (xlsx, title) = (format == "xlsx", name.to_string());
+            // La mise en page de milliers de lignes ne doit pas immobiliser l'exécuteur.
+            let bytes = blocking(move || {
+                if xlsx {
+                    exports::xlsx(&headers, &table)
+                } else {
+                    exports::pdf(&title, &headers, &table, landscape)
+                }
+            })
+            .await?;
+            (mime, axum::body::Body::from(bytes))
+        }
         _ => return Err(MaintError::BadRequest("Format d'export inconnu".into()).into()),
     };
     exports::record(&s.pool, &session.actor, name, format, &p, rows.len()).await?;
@@ -393,11 +420,15 @@ async fn intervention_pdf(
             plan_url = Some(format!("{base}/#/maintenance/{plan_id}"));
         }
     }
-    let bytes = exports::intervention_sheet(&intervention, parts.as_deref(), plan_url.as_deref())?;
+    let part_count = parts.as_ref().map_or(0, Vec::len);
+    let bytes = blocking(move || {
+        exports::intervention_sheet(&intervention, parts.as_deref(), plan_url.as_deref())
+    })
+    .await?;
     let mut p = BTreeMap::new();
     p.insert("format".into(), "pdf".into());
     p.insert("intervention_id".into(), id);
-    let count = 1 + parts.map_or(0, |parts| parts.len());
+    let count = 1 + part_count;
     exports::record(&s.pool, &session.actor, "intervention", "pdf", &p, count).await?;
     let filename = format!(
         "attachment; filename=\"intervention_{}.pdf\"",

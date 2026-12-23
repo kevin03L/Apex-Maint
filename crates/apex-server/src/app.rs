@@ -21,7 +21,7 @@ use crate::{
     cli::exit,
     http::{self, AppState, RuntimeInfo},
     instance::{InstanceLock, LockError},
-    logging,
+    logging::{self, survivre},
 };
 
 /// Mode d'exécution (affiché dans l'état et l'utilitaire desktop).
@@ -335,7 +335,13 @@ pub async fn run(
         .unwrap_or(15 * 60);
 
     tokio::spawn(async move {
-        apex_core::maintenance::process_auto_generation(&scheduler_pool).await;
+        let generer = || {
+            survivre(
+                "maintenance préventive",
+                apex_core::maintenance::process_auto_generation(&scheduler_pool),
+            )
+        };
+        generer().await;
 
         let mut interval =
             tokio::time::interval(tokio::time::Duration::from_secs(scheduler_secs.max(1)));
@@ -347,7 +353,7 @@ pub async fn run(
                     break;
                 }
                 _ = interval.tick() => {
-                    apex_core::maintenance::process_auto_generation(&scheduler_pool).await;
+                    generer().await;
                 }
             }
         }
@@ -373,17 +379,23 @@ pub async fn run(
             tokio::select! {
                 _ = pilotage_notify.notified() => break,
                 _ = purge_interval.tick() => {
+                    survivre("purge du journal", async {
                     if let Err(e) = apex_core::pilotage::audit::purge(&pilotage_pool).await {
                         tracing::error!("Purge du journal d'audit : {e}");
                     }
+                    })
+                    .await;
                 }
                 _ = interval.tick() => {
+                    survivre("e-mails", async {
                     if let Err(e) = apex_core::pilotage::notifications::digest(&pilotage_pool).await {
                         tracing::error!("Récapitulatif des échéances : {e}");
                     }
                     if let Err(e) = apex_core::pilotage::notifications::send_pending(&pilotage_pool, &files).await {
                         tracing::error!("Traitement de la file d'e-mails : {e}");
                     }
+                    })
+                    .await;
                 }
             }
         }
@@ -421,7 +433,10 @@ pub async fn run(
                     }
                 },
             );
-            axum::serve(listener, router).await
+            let server = axum_server::from_tcp(listener.into_std()?)?;
+            crate::lenteur::proteger(server)
+                .serve(router.into_make_service())
+                .await
         })
     });
     use axum::response::IntoResponse;
@@ -454,24 +469,38 @@ pub async fn run(
             shutdown.await;
             stopper.graceful_shutdown(Some(std::time::Duration::from_secs(30)));
         });
-        let result = axum_server::from_tcp_rustls(
+        let server = axum_server::from_tcp_rustls(
             listener
                 .into_std()
                 .map_err(|e| StartupError::new(exit::FAILURE, e.to_string()))?,
             tls_config,
         )
-        .handle(handle)
-        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-        .await;
+        .map_err(|e| StartupError::new(exit::FAILURE, e.to_string()))?;
+        let result = crate::lenteur::proteger(server)
+            .handle(handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await;
         shutdown_task.abort();
         result
     } else {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
+        let handle = axum_server::Handle::new();
+        let stopper = handle.clone();
+        let shutdown_task = tokio::spawn(async move {
+            shutdown.await;
+            stopper.graceful_shutdown(Some(std::time::Duration::from_secs(30)));
+        });
+        let server = axum_server::from_tcp(
+            listener
+                .into_std()
+                .map_err(|e| StartupError::new(exit::FAILURE, e.to_string()))?,
         )
-        .with_graceful_shutdown(shutdown)
-        .await
+        .map_err(|e| StartupError::new(exit::FAILURE, e.to_string()))?;
+        let result = crate::lenteur::proteger(server)
+            .handle(handle)
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .await;
+        shutdown_task.abort();
+        result
     };
     if let Some(task) = reload_task {
         task.abort();

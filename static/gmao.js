@@ -145,6 +145,7 @@ function planningCard(item, canPlan) {
 async function loadPlanning() {
   const body = document.getElementById('planningBody');
   if (!body) return;
+  const isLatest = latestRequest('planning');
   const from = planningView.monday;
   const to = addDays(from, 7);
   const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
@@ -156,9 +157,11 @@ async function loadPlanning() {
   try {
     [data, technicians] = await Promise.all([api(ApexUi.withSite(`/api/planning?${query}`)), technicianList(state.selectedSiteId)]);
   } catch (err) {
+    if (!isLatest()) return;
     body.innerHTML = ApexUi.failure(err.message);
     return;
   }
+  if (!isLatest()) return;
   const canPlan = hasPermission('interventions.edit');
   const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
   const columns = days.map(day => {
@@ -466,6 +469,7 @@ function refCard(kind, items) {
 async function loadReferentials() {
   const body = document.getElementById('refBody');
   if (!body) return;
+  const isLatest = latestRequest('referentials');
   try {
     const [zones, causes, lines, labor] = await Promise.all([
       api(ApexUi.withSite('/api/zones')),
@@ -473,6 +477,7 @@ async function loadReferentials() {
       apiAllItems('/api/production-lines', state.selectedSiteId),
       hasPermission('settings.view') ? api('/api/settings/labor') : null,
     ]);
+    if (!isLatest()) return;
     refData = { zones, 'failure-causes': causes };
     const canEditLines = hasPermission('production_lines.edit');
     body.innerHTML = `
@@ -498,6 +503,7 @@ async function loadReferentials() {
         <p class="hint">Le taux s'applique aux temps saisis à partir de maintenant. Un taux propre à un technicien se règle sur sa fiche utilisateur.</p>
       </div>` : ''}`;
   } catch (err) {
+    if (!isLatest()) return;
     body.innerHTML = ApexUi.failure(err.message);
   }
 }

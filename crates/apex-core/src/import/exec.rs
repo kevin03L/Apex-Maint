@@ -1139,7 +1139,25 @@ async fn user(conn: &mut SqliteConnection, run: &mut Run<'_>, row: &Row<'_>) -> 
         push_text(&mut columns, "email", email);
         return match run.strategy {
             Strategy::Update => {
+                // Adresse de récupération changée : un lien envoyé à l'ancienne ne vaut plus.
+                let changed = columns.iter().any(|(name, _)| *name == "email")
+                    && sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT email FROM users WHERE id=?",
+                    )
+                    .bind(&id)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(database)?
+                        != columns.iter().find_map(|(name, value)| match value {
+                            Sql::Text(v) if *name == "email" => Some(v.clone()),
+                            _ => None,
+                        });
                 update(conn, run, "user", "users", &id, columns).await?;
+                if changed {
+                    store::revoke_reset_tokens(conn, run.actor, &id)
+                        .await
+                        .map_err(domain)?;
+                }
                 Ok(Outcome::Updated)
             }
             Strategy::Skip => Ok(Outcome::Skipped),
@@ -1505,6 +1523,10 @@ pub async fn undo(
             .filter(|k| k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .map(|k| format!("{k}=json_extract(?1,'$.{k}')"))
             .collect();
+        // Même règle qu'à l'import : l'adresse restaurée invalide les liens déjà émis.
+        if table == "users" && columns.contains_key("email") {
+            store::revoke_reset_tokens(conn, actor, id).await?;
+        }
         sqlx::query(AssertSqlSafe(format!(
             "UPDATE {table} SET {},updated_at=?2 WHERE id=?3",
             sets.join(",")

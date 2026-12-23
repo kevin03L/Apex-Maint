@@ -211,7 +211,8 @@ fn request_body(
                 }
             };
             if let Ok(data) = std::fs::read(certificate) {
-                for cert in rustls_pemfile::certs(&mut data.as_slice()).flatten() {
+                use rustls::pki_types::{pem::PemObject, CertificateDer};
+                for cert in CertificateDer::pem_slice_iter(&data).flatten() {
                     let _ = roots.add(cert);
                 }
             }

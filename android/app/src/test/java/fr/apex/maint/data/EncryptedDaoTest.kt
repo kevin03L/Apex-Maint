@@ -21,7 +21,6 @@ class EncryptedDaoTest {
         } }
         override suspend fun operation(op: Operation) { queue.removeAll { it.id == op.id }; queue.add(op) }
         override suspend fun operations(scope: String) = queue.filter { it.scope == scope && it.deletedAt == null }.sortedBy { it.position }
-        override fun watchOperations(scope: String) = flowOf(queue.filter { it.scope == scope && it.deletedAt == null })
         override suspend fun nextPosition(scope: String) = (queue.filter { it.scope == scope }.maxOfOrNull { it.position } ?: 0) + 1
         override suspend fun retire(scope: String, collection: String, at: String) {
             cacheRows.replaceAll { if (it.scope == scope && it.collection == collection) it.copy(deletedAt = at) else it }
@@ -44,7 +43,6 @@ class EncryptedDaoTest {
         assertFalse(raw.queue.single().error!!.contains("sensible"))
         assertEquals(row, dao.row("u:s", "interventions", "i"))
         assertEquals(op, dao.operations("u:s").single())
-        assertEquals(op, dao.watchOperations("u:s").first().single())
         assertEquals(op.headers(), dao.operations("u:s").single().headers())
         assertTrue(dao.operations("autre:s").isEmpty())
     }

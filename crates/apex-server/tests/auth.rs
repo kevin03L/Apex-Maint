@@ -141,16 +141,15 @@ fn verrouillage_concurrent_et_expiration() {
             .map(|h| h.join().unwrap())
             .collect::<Vec<_>>()
     });
-    assert_eq!(statuses.iter().filter(|&&s| s == 401).count(), 5);
-    assert_eq!(statuses.iter().filter(|&&s| s == 429).count(), 5);
+    // Un compte verrouillé répond comme un mot de passe faux : aucune énumération.
+    assert_eq!(statuses.iter().filter(|&&s| s == 401).count(), 10);
     let locked = srv.session_call(
         "POST",
         "/api/auth/login",
         None,
         Some(&json!({"username":"technicien","password":"demo1234"})),
     );
-    assert_eq!(locked.status, 429);
-    assert!(locked.json()["message"].as_str().unwrap().contains("s"));
+    assert_eq!(locked.status, 401);
     std::thread::sleep(std::time::Duration::from_millis(3200));
     login(&srv, "technicien", "demo1234");
 }

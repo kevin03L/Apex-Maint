@@ -296,16 +296,18 @@ pub async fn authenticate(
     ip: &str,
 ) -> Result<ServicePrincipal, MaintError> {
     let unauthorized = || MaintError::Unauthorized("Clé de service requise".into());
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if setting(&mut tx, "enabled").await? != true {
-        return Err(MaintError::NotFound("Liaison Supervision".into()));
-    }
+    // Format contrôlé avant tout accès à la base : une requête forgée ne coûte rien.
     if !token.starts_with("apx_") || token.len() != 47 {
         return Err(unauthorized());
     }
+    // Lecture hors transaction d'écriture : un jeton refusé ne prend jamais le verrou.
+    let mut conn = pool.acquire().await?;
+    if setting(&mut conn, "enabled").await? != true {
+        return Err(MaintError::NotFound("Liaison Supervision".into()));
+    }
     let hash = crate::domain::password::token_hash(token);
     let row:Option<(String,String,String,String)>=sqlx::query_as("SELECT k.id,k.site_id,k.key_hash,k.scopes FROM integration_keys k JOIN sites s ON s.id=k.site_id WHERE k.key_hash=? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at>?) AND s.deleted_at IS NULL")
-        .bind(&hash).bind(store::now()).fetch_optional(&mut *tx).await?;
+        .bind(&hash).bind(store::now()).fetch_optional(&mut *conn).await?;
     let (id, site, stored, scopes) = row.ok_or_else(unauthorized)?;
     use subtle::ConstantTimeEq;
     if !bool::from(hash.as_bytes().ct_eq(stored.as_bytes())) {
@@ -315,16 +317,15 @@ pub async fn authenticate(
     if !scopes.iter().any(|s| s == scope) {
         return Err(unauthorized());
     }
-    if setting(&mut tx, &format!("{scope}_enabled")).await? != true {
+    if setting(&mut conn, &format!("{scope}_enabled")).await? != true {
         return Err(MaintError::NotFound("Type d'événement désactivé".into()));
     }
     sqlx::query("UPDATE integration_keys SET last_used_at=?,last_used_ip=? WHERE id=?")
         .bind(store::now())
         .bind(ip)
         .bind(&id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    tx.commit().await?;
     Ok(ServicePrincipal {
         key_id: id,
         actor: Actor::new(

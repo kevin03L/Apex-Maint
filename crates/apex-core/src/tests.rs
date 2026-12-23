@@ -682,15 +682,14 @@ async fn verrou_atomique_concurrent_et_reinitialisation() {
         })
         .collect();
     let mut denied = 0;
-    let mut locked = 0;
     for task in tasks {
         match task.await.unwrap() {
             Err(MaintError::Unauthorized(_)) => denied += 1,
-            Err(MaintError::TooManyRequests(_)) => locked += 1,
             other => panic!("Résultat inattendu : {other:?}"),
         }
     }
-    assert_eq!((denied, locked), (5, 5));
+    // Verrouillé ou non, la réponse est la même.
+    assert_eq!(denied, 10);
     let count: i64 = sqlx::query_scalar("SELECT failed_attempts FROM users WHERE username='admin'")
         .fetch_one(&pool)
         .await
@@ -703,7 +702,7 @@ async fn verrou_atomique_concurrent_et_reinitialisation() {
     assert_eq!(locks, 1);
     assert!(matches!(
         auth.login("admin", "admin123".into(), None, None).await,
-        Err(MaintError::TooManyRequests(_))
+        Err(MaintError::Unauthorized(_))
     ));
     sqlx::query("UPDATE users SET locked_until='2000-01-01T00:00:00.000Z'")
         .execute(&pool)
@@ -1110,4 +1109,54 @@ async fn referentiel_pagination_et_audit() {
     .await
     .unwrap();
     assert_eq!(audit_count, 5);
+}
+
+#[tokio::test]
+async fn compte_verrouille_indiscernable_et_compte_dans_la_limite_par_adresse() {
+    let (_pool, auth, _admin) = setup().await;
+    for _ in 0..5 {
+        let _ = auth.login("admin", "mauvais".into(), None, None).await;
+    }
+    let message = |result: Result<_, MaintError>| result.map(|_: (_, String)| ()).unwrap_err();
+    let ip = Some("192.0.2.7");
+    let locked = message(auth.login("admin", "admin123".into(), ip, None).await);
+    let unknown = message(auth.login("personne", "admin123".into(), ip, None).await);
+    assert_eq!(locked.to_string(), unknown.to_string());
+    assert_eq!(locked.http_status(), unknown.http_status());
+    // Les réponses d'un compte verrouillé épuisent elles aussi la limite de l'adresse.
+    let mut refused = 0;
+    for _ in 0..60 {
+        let error = message(auth.login("admin", "mauvais".into(), ip, None).await);
+        refused += usize::from(error.http_status() == 429);
+    }
+    assert!(refused > 0, "limite par adresse jamais atteinte");
+}
+
+#[tokio::test]
+async fn planning_charge_par_technicien_avec_virgule_dans_le_nom() {
+    let (pool, actor) = crate::audit_tests::fixture().await;
+    for statement in [
+        "INSERT INTO users(id,site_id,username,display_name,role,password_hash,created_at,updated_at) VALUES('t1','a','t1','Dupont, Jean','technicien','x','2026','2026'),('t2','a','t2','Martin','technicien','x','2026','2026')",
+        "INSERT INTO interventions(id,site_id,code,title,type,equipment_id,reported_by_id,reported_at,planned_start,planned_minutes,created_at,updated_at) VALUES('i','a','INT-1','Essai','corrective','eq','t1','2026-01-01T00:00:00.000Z','2027-01-05T08:00:00.000Z',60,'2026','2026')",
+        "INSERT INTO intervention_technicians(intervention_id,user_id,assigned_at) VALUES('i','t1','2026'),('i','t2','2026')",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let filter = crate::metier::PlanningFilter {
+        site_id: Some("a".into()),
+        from: "2027-01-01T00:00:00Z".into(),
+        to: "2027-02-01T00:00:00Z".into(),
+        ..Default::default()
+    };
+    let planning = crate::metier::planning(&pool, &actor, filter)
+        .await
+        .unwrap();
+    let load = planning["load"].as_array().unwrap();
+    let name = |id: &str| {
+        load.iter()
+            .find(|l| l["user_id"] == id)
+            .map(|l| l["display_name"].clone())
+    };
+    assert_eq!(name("t1"), Some("Dupont, Jean".into()));
+    assert_eq!(name("t2"), Some("Martin".into()));
 }

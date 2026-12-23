@@ -21,6 +21,29 @@ use crate::{
 };
 
 // ============================================================================
+// BORNES DE SAISIE
+// ============================================================================
+
+/// Plafonds communs avec l'import : au-delà, les cumuls SQL débordent et la fiche de la
+/// pièce ne se lit plus.
+const MAX_QUANTITY: i64 = 1_000_000_000;
+const MAX_PRICE_CENTS: i64 = 1_000_000_000_000;
+
+fn check_quantity(quantity: i64) -> Result<(), MaintError> {
+    if quantity.unsigned_abs() > MAX_QUANTITY.unsigned_abs() {
+        return Err(MaintError::BadRequest("Quantité trop grande".into()));
+    }
+    Ok(())
+}
+
+fn check_price(cents: i64) -> Result<(), MaintError> {
+    if cents > MAX_PRICE_CENTS {
+        return Err(MaintError::BadRequest("Prix unitaire trop grand".into()));
+    }
+    Ok(())
+}
+
+// ============================================================================
 // STRUCTURES DE DONNÉES DU DOMAINE
 // ============================================================================
 
@@ -452,6 +475,7 @@ pub async fn create_part(
             "Le prix unitaire en centimes ne peut pas être négatif".into(),
         ));
     }
+    check_price(unit_price_cents)?;
     let alert_threshold = match input.alert_threshold {
         Some(t) => {
             if t < 0 {
@@ -459,6 +483,7 @@ pub async fn create_part(
                     "Le seuil d'alerte ne peut pas être négatif".into(),
                 ));
             }
+            check_quantity(t)?;
             Some(t)
         }
         None => None,
@@ -640,6 +665,7 @@ pub async fn update_part(
                     "Le prix unitaire en centimes ne peut pas être négatif".into(),
                 ));
             }
+            check_price(p)?;
             p
         }
         None => current.unit_price_cents,
@@ -705,6 +731,7 @@ pub async fn update_part(
                     "Le seuil d'alerte ne peut pas être négatif".into(),
                 ));
             }
+            check_quantity(v)?;
             effective_threshold = Some(v);
         }
     }
@@ -1091,6 +1118,7 @@ pub async fn create_stock_movement(
             "La quantité doit être strictement positive".into(),
         ));
     }
+    check_quantity(input.quantity)?;
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let part = scoped_part(&mut tx, actor, &input.part_id).await?;
@@ -1118,6 +1146,7 @@ pub async fn create_stock_movement(
                     "Le prix d'achat ne peut pas être négatif".into(),
                 ));
             }
+            check_price(price)?;
 
             // Calcul du PMP (Décisions du 2026-10-18 §7.1)
             let stock_total_avant: i64 = sqlx::query_scalar(
@@ -1340,6 +1369,7 @@ pub async fn create_stock_adjustment(
             "Le delta d'ajustement ne peut pas être nul".into(),
         ));
     }
+    check_quantity(input.delta)?;
 
     let kind = validate_adjustment_kind(&input.adjustment_kind)?;
     let reason = input.reason.trim();
@@ -1543,6 +1573,7 @@ pub async fn consume_part_on_intervention(
             "La quantité consommée doit être strictement positive".into(),
         ));
     }
+    check_quantity(input.quantity)?;
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let int = interventions::scoped_intervention_raw(&mut tx, actor, intervention_id).await?;
@@ -1885,6 +1916,7 @@ pub async fn create_stock_reservation(
             "La quantité réservée doit être strictement positive".into(),
         ));
     }
+    check_quantity(input.quantity)?;
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let int = interventions::scoped_intervention_raw(&mut tx, actor, intervention_id).await?;

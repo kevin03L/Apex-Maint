@@ -28,6 +28,24 @@ const BATCH: usize = 200;
 const MAX_STORED_ERRORS: usize = 20_000;
 /// Au-delà, un lot « en cours » sans progrès a été interrompu (arrêt du serveur).
 const STALE_MINUTES: i64 = 10;
+/// L'analyse d'un fichier coûte du CPU et de la mémoire : deux à la fois au plus, les suivantes
+/// patientent puis sont refusées.
+static ANALYSES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+const ANALYSIS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn analysis_slot(
+    wait: std::time::Duration,
+) -> Result<tokio::sync::SemaphorePermit<'static>, MaintError> {
+    tokio::time::timeout(wait, ANALYSES.acquire())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            MaintError::TooManyRequests(
+                "Trop d'analyses de fichiers en cours : réessayez dans un instant".into(),
+            )
+        })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnMap {
@@ -331,7 +349,10 @@ pub async fn create(pool: &SqlitePool, actor: &Actor, upload: Upload) -> Result<
     let bytes = upload.bytes;
     let name = filename.clone();
     let admin = actor.is_admin();
+    let slot = analysis_slot(ANALYSIS_WAIT).await?;
     let parsed = tokio::task::spawn_blocking(move || {
+        // Le créneau suit le calcul, même si la requête est abandonnée.
+        let _slot = slot;
         let (format, tables) = parse::read(&name, &bytes)?;
         let detected = fields::detect_profile(
             tables
