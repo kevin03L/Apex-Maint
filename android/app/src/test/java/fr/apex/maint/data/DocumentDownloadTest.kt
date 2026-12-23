@@ -40,8 +40,9 @@ class DocumentDownloadTest {
 
     private fun withServer(work: suspend CoroutineScope.(MockWebServer, Documents) -> Unit) = runBlocking {
         MockWebServer().use { server ->
-            server.start()
-            val api = apiAt(server.url("/").toString(), OkHttpClient.Builder().retryOnConnectionFailure(false).build())
+            // Adresse unique : avec « localhost » (IPv4 et IPv6 sous Linux), une coupure ferait essayer l'autre.
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val api = apiAt("http://127.0.0.1:${server.port}/", OkHttpClient.Builder().retryOnConnectionFailure(false).build())
             work(server, Documents(context, { Uri.parse("content://test/${it.name}") }) { api })
         }
     }
